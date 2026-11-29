@@ -47,6 +47,8 @@ export interface UserRecord {
   name?: string;
   email: string;
   employeeCode?: string;
+  employee?: { firstName: string; lastName: string; employeeCode: string } | null;
+  permissionOverrides?: Record<string, boolean>;
   role: string;
   isActive: boolean;
   discountLimitPercent: string | number;
@@ -72,7 +74,6 @@ interface HistoryEntry {
   by?: string;
 }
 
-/** Only cashiers can finish a sale (POST /sales is cashier-only), so only their limit is used at checkout. */
 type Tier = 'none' | 'standard' | 'senior' | 'above';
 
 const roleLabels: Record<string, string> = {
@@ -86,12 +87,14 @@ const roleLabels: Record<string, string> = {
   ADMIN: 'Admin',
 };
 
+// Match the default checkout roles and honor per-person checkout overrides.
+const checkoutRoles = ['ADMIN', 'STORE_MANAGER', 'CASHIER'];
 const PRESETS = [
   { value: 0, label: 'No discount' },
   { value: 5, label: 'Standard' },
   { value: 10, label: 'Senior' },
 ];
-const REASON_CHIPS = ['Promoted to senior cashier', 'New cashier set-up', 'Back to standard limit', 'Quarterly policy review'];
+const REASON_CHIPS = ['Assigned a higher checkout limit', 'New checkout user', 'Back to standard limit', 'Quarterly policy review'];
 
 async function errorMessage(response: Response) {
   try {
@@ -204,6 +207,8 @@ export default function DiscountLimitsAdmin() {
 
   // Data
   const [users, setUsers] = useState<UserRecord[]>([]);
+  const [directoryStatus, setDirectoryStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [retry, setRetry] = useState(0);
   const [locations, setLocations] = useState<LocationRecord[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
@@ -228,35 +233,47 @@ export default function DiscountLimitsAdmin() {
   const [bulkPercent, setBulkPercent] = useState('5');
   const [bulkReason, setBulkReason] = useState('Quarterly operational discount policy update');
 
-  // Load the signed-in user's authority and the real lists when the API is reachable
   useEffect(() => {
     const session = getStoredSession();
-    if (session?.user?.email) setActorEmail(session.user.email);
-    if (session?.user?.role) {
-      setAuthority({ role: session.user.role, unlimited: session.user.role === 'SUPER_ADMIN', discountLimitPercent: session.user.role === 'SUPER_ADMIN' ? 100 : 50 });
+    if (!session?.accessToken) {
+      setDirectoryStatus('error');
+      setError('Sign in again to load discount limits.');
+      return;
     }
-    if (!session?.accessToken) return;
+    setActorEmail(session.user.email);
     setToken(session.accessToken);
-    const headers = { Authorization: `Bearer ${session.accessToken}` };
-    Promise.all([
-      fetch(`${API_BASE}/users/me/discount-limit`, { headers, cache: 'no-store' }),
-      fetch(`${API_BASE}/users?isActive=true`, { headers, cache: 'no-store' }),
-      fetch(`${API_BASE}/locations?isActive=true`, { headers, cache: 'no-store' }),
-    ])
-      .then(async ([authRes, usersRes, locsRes]) => {
-        if (!(authRes.ok && usersRes.ok && locsRes.ok)) return;
-        const [authData, usersData, locsData] = await Promise.all([authRes.json(), usersRes.json(), locsRes.json()]);
-        if (authData?.data) setAuthority(authData.data);
-        if (Array.isArray(usersData?.data) && usersData.data.length > 0) {
-          setUsers(usersData.data.filter((u: UserRecord) => u.email.toLowerCase() !== session.user?.email.toLowerCase()));
-          setHistory([]);
-        }
-        if (Array.isArray(locsData?.data) && locsData.data.length > 0) setLocations(locsData.data);
-      })
-      .catch(() => {
-        // Keep empty states when the API is unavailable; never present sample users as live data.
-      });
-  }, []);
+    setDirectoryStatus('loading');
+    setError('');
+    const controller = new AbortController();
+    const options = {
+      headers: { Authorization: `Bearer ${session.accessToken}` },
+      cache: 'no-store' as const,
+      signal: controller.signal,
+    };
+    void Promise.all([
+      fetch(`${API_BASE}/users/me/discount-limit`, options),
+      fetch(`${API_BASE}/users?isActive=true`, options),
+      fetch(`${API_BASE}/locations?isActive=true`, options),
+    ]).then(async ([authRes, usersRes, locsRes]) => {
+      const failed = [authRes, usersRes, locsRes].find((response) => !response.ok);
+      if (failed) throw new Error(await errorMessage(failed));
+      const [authData, usersData, locsData] = await Promise.all([authRes.json(), usersRes.json(), locsRes.json()]);
+      if (controller.signal.aborted) return;
+      setAuthority(authData.data);
+      setUsers(usersData.data.map((user: UserRecord) => ({
+        ...user,
+        name: user.employee ? `${user.employee.firstName} ${user.employee.lastName}`.trim() : user.name,
+        employeeCode: user.employee?.employeeCode ?? user.employeeCode,
+      })));
+      setLocations(locsData.data);
+      setDirectoryStatus('ready');
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setDirectoryStatus('error');
+      setError(cause instanceof Error ? cause.message : 'Could not load discount limits.');
+    });
+    return () => controller.abort();
+  }, [retry]);
 
   useEffect(() => {
     if (!toast) return;
@@ -272,7 +289,7 @@ export default function DiscountLimitsAdmin() {
 
   // ---------- who may change limits (same rules as the API) ----------
   const viewerRole = authority.role;
-  const canManage = viewerRole === 'SUPER_ADMIN' || viewerRole === 'ADMIN';
+  const canManage = viewerRole === 'SUPER_ADMIN';
   const maximumAuthority = authority.unlimited ? 100 : Number(authority.discountLimitPercent || 0);
 
   const locationMap = useMemo(() => new Map(locations.map((l) => [l.id, l.name])), [locations]);
@@ -281,30 +298,32 @@ export default function DiscountLimitsAdmin() {
     [locationMap],
   );
 
-  // Cashiers are the only people who bill; everyone else's limit isn't used at checkout
-  const cashiers = useMemo(() => users.filter((u) => u.role === 'CASHIER'), [users]);
+  const checkoutUsers = useMemo(() => users.filter((user) =>
+    user.isActive && user.role !== 'SUPER_ADMIN' &&
+      (user.permissionOverrides?.['sales.checkout'] ?? checkoutRoles.includes(user.role)),
+  ), [users]);
   const retailStores = locations.filter((l) => l.type === 'RETAIL_STORE');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return cashiers.filter((u) => {
+    return checkoutUsers.filter((u) => {
       const searchOk = !q || displayName(u).toLowerCase().includes(q) || u.email.toLowerCase().includes(q) || (u.employeeCode || '').toLowerCase().includes(q);
       const locOk = locationFilter === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === locationFilter);
       return searchOk && locOk;
     });
-  }, [cashiers, search, locationFilter]);
+  }, [checkoutUsers, search, locationFilter]);
   const filtersActive = search.trim() !== '' || locationFilter !== 'ALL';
   const resetFilters = () => { setSearch(''); setLocationFilter('ALL'); };
 
   const kpis = useMemo(() => {
-    const limits = cashiers.map((u) => Number(u.discountLimitPercent));
+    const limits = checkoutUsers.map((u) => Number(u.discountLimitPercent));
     const freq = new Map<number, number>();
     limits.forEach((v) => freq.set(v, (freq.get(v) || 0) + 1));
     const common = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
-    const top = cashiers.reduce<UserRecord | null>((best, u) => (!best || Number(u.discountLimitPercent) > Number(best.discountLimitPercent) ? u : best), null);
-    const storeCount = new Set(cashiers.flatMap((u) => (u.locationScopes || []).map((s) => s.locationId))).size;
-    return { count: cashiers.length, storeCount, common, top };
-  }, [cashiers]);
+    const top = checkoutUsers.reduce<UserRecord | null>((best, u) => (!best || Number(u.discountLimitPercent) > Number(best.discountLimitPercent) ? u : best), null);
+    const storeCount = new Set(checkoutUsers.flatMap((u) => (u.locationScopes || []).map((s) => s.locationId))).size;
+    return { count: checkoutUsers.length, storeCount, common, top };
+  }, [checkoutUsers]);
 
   // ---------- saving ----------
   /** Saves one limit through the API; never report a local-only change as persisted. */
@@ -328,7 +347,7 @@ export default function DiscountLimitsAdmin() {
     return null;
   };
 
-  const viewing = cashiers.find((u) => u.id === viewingId) ?? null;
+  const viewing = checkoutUsers.find((u) => u.id === viewingId) ?? null;
   const openPerson = (u: UserRecord) => {
     setViewingId(u.id);
     setNewLimit(String(Number(u.discountLimitPercent)));
@@ -373,13 +392,13 @@ export default function DiscountLimitsAdmin() {
   const copySummary = (u: UserRecord) => {
     setMenuFor(null);
     const stores = storesOf(u).join(', ') || 'No store';
-    const text = `${displayName(u)} · Cashier · Discount limit ${pct(Number(u.discountLimitPercent))} per bill · ${stores}`;
+    const text = `${displayName(u)} · ${roleLabels[u.role] ?? u.role} · Discount limit ${pct(Number(u.discountLimitPercent))} per bill · ${stores}`;
     void navigator.clipboard?.writeText(text);
     setToast(`Copied ${displayName(u)}'s discount summary.`);
   };
 
-  // ---------- set for all cashiers (optionally one store) ----------
-  const bulkTargets = cashiers.filter((u) => bulkStore === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === bulkStore));
+  // ---------- set limits for checkout users ----------
+  const bulkTargets = checkoutUsers.filter((u) => bulkStore === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === bulkStore));
   const bulkValue = Number(bulkPercent);
   const submitBulk = async (e: FormEvent) => {
     e.preventDefault();
@@ -387,7 +406,7 @@ export default function DiscountLimitsAdmin() {
     if (problemText) return setFormError(problemText);
     if (bulkReason.trim().length < 3) return setFormError('Write a short reason (at least 3 characters).');
     const toChange = bulkTargets.filter((u) => Number(u.discountLimitPercent) !== bulkValue);
-    if (toChange.length === 0) return setFormError(`These cashiers already have ${pct(bulkValue)}.`);
+    if (toChange.length === 0) return setFormError(`These users already have ${pct(bulkValue)}.`);
     setSaving(true);
     const failures: string[] = [];
     for (const u of toChange) {
@@ -397,13 +416,13 @@ export default function DiscountLimitsAdmin() {
     setSaving(false);
     setBulkOpen(false);
     const done = toChange.length - failures.length;
-    if (done) setToast(`Updated ${done} ${done === 1 ? 'cashier' : 'cashiers'} to ${pct(bulkValue)}.`);
+    if (done) setToast(`Updated ${done} ${done === 1 ? 'user' : 'users'} to ${pct(bulkValue)}.`);
     if (failures.length) setError(`Not changed: ${failures.join('; ')}`);
   };
   const openBulk = () => { setFormError(''); setBulkOpen(true); };
   const closeBulk = useCallback(() => setBulkOpen(false), []);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
-  const storeCashierCount = (id: string) => cashiers.filter((u) => id === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === id)).length;
+  const storeUserCount = (id: string) => checkoutUsers.filter((u) => id === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === id)).length;
 
   const rowMenu = (u: UserRecord, v: number) => (
     <>
@@ -432,19 +451,19 @@ export default function DiscountLimitsAdmin() {
   // ---------- numbers for the three stat cards ----------
   const STORE_COLORS = ['#3e64a0', '#6f8fc4', '#a9bee0', '#cfdcef'];
   const storeBreak = retailStores
-    .map((s) => ({ id: s.id, name: s.name, count: cashiers.filter((u) => (u.locationScopes || []).some((x) => x.locationId === s.id)).length }))
+    .map((s) => ({ id: s.id, name: s.name, count: checkoutUsers.filter((u) => (u.locationScopes || []).some((x) => x.locationId === s.id)).length }))
     .filter((s) => s.count > 0)
     .sort((a, b) => b.count - a.count);
   const TIER_COLOR: Record<Tier, string> = { none: '#c4c9d2', standard: '#5a7fb8', senior: '#3fa96b', above: '#e5a53a' };
   const mix = (() => {
     const map = new Map<number, number>();
-    cashiers.forEach((u) => { const v = Number(u.discountLimitPercent); map.set(v, (map.get(v) || 0) + 1); });
+    checkoutUsers.forEach((u) => { const v = Number(u.discountLimitPercent); map.set(v, (map.get(v) || 0) + 1); });
     return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([v, n]) => ({ v, n, color: TIER_COLOR[tierOf(v)] }));
   })();
   const CIRC = 2 * Math.PI * 28;
   let donutOffset = 0;
-  const highest = Math.max(0, ...cashiers.map((u) => Number(u.discountLimitPercent)));
-  const average = cashiers.length ? cashiers.reduce((s, u) => s + Number(u.discountLimitPercent), 0) / cashiers.length : 0;
+  const highest = Math.max(0, ...checkoutUsers.map((u) => Number(u.discountLimitPercent)));
+  const average = checkoutUsers.length ? checkoutUsers.reduce((s, u) => s + Number(u.discountLimitPercent), 0) / checkoutUsers.length : 0;
   const meterScale = Math.max(20, highest);
   const recent = history.slice(0, 5);
 
@@ -453,31 +472,32 @@ export default function DiscountLimitsAdmin() {
       <header className={styles.header}>
         <div>
           <h1>Discount Limits</h1>
-          <p>The most each cashier can take off a bill. Click a cashier to change their limit.</p>
+          <p>Set the maximum discount per bill for users with checkout access.</p>
         </div>
         <div className={styles.headerActions}>
           <button type="button" className={styles.ghostButton} onClick={() => setHistoryOpen(true)}><Icon name="history" size={16} /> History</button>
-          {canManage && <button type="button" className={styles.primaryButton} onClick={openBulk}><Icon name="layers" size={16} /> Set for all cashiers</button>}
+          {canManage && <button type="button" className={styles.primaryButton} disabled={!checkoutUsers.length} onClick={openBulk}><Icon name="layers" size={16} /> Set for all checkout users</button>}
         </div>
       </header>
 
       {!canManage && (
         <div className={styles.readOnly}><Icon name="lock" size={16} /><span>You can view limits here. Only an Admin or Super Admin can change them.</span></div>
       )}
-      {error && <Feedback tone="error" onDismiss={() => setError('')}>{error}</Feedback>}
+      {error && <Feedback tone="error" onDismiss={() => setError('')} action={directoryStatus === 'error' &&
+        <button type="button" className="admin-secondary" onClick={() => setRetry((value) => value + 1)}>Retry</button>}>{error}</Feedback>}
 
       {/* Stat cards, same pattern as the Dashboard */}
       <section className={styles.statsGrid}>
         <div className={`${styles.statCard} ${styles.statTeal}`}>
           <div className={styles.statMain}>
-            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="cashier" size={16} /></span><h3>Cashiers</h3></div>
+            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="cashier" size={16} /></span><h3>Checkout users</h3></div>
             <div>
               <div className={styles.statValue}>{kpis.count}</div>
               <div className={styles.statMeta}><span className={styles.deltaBlue}>{kpis.storeCount} {kpis.storeCount === 1 ? 'store' : 'stores'}</span></div>
             </div>
           </div>
           <div className={styles.miniChart}>
-            <span className={styles.miniCaption}>Cashiers by store</span>
+            <span className={styles.miniCaption}>Checkout users by store</span>
             <div className={styles.splitBar}>
               {storeBreak.map((s, i) => <i key={s.id} style={{ flex: s.count, background: STORE_COLORS[i % STORE_COLORS.length] }} />)}
             </div>
@@ -494,14 +514,14 @@ export default function DiscountLimitsAdmin() {
             <div className={styles.statHead}><span className={styles.statIcon}><Icon name="target" size={16} /></span><h3>Most common</h3></div>
             <div>
               <div className={styles.statValue}>{kpis.common ? pct(kpis.common[0]) : '—'}</div>
-              <div className={styles.statMeta}>{kpis.common ? <><span className={styles.deltaViolet}>{kpis.common[1]} of {kpis.count}</span> cashiers</> : 'No cashiers yet'}</div>
+              <div className={styles.statMeta}>{kpis.common ? <><span className={styles.deltaViolet}>{kpis.common[1]} of {kpis.count}</span> users</> : 'No checkout users'}</div>
             </div>
           </div>
           <div className={`${styles.miniChart} ${styles.donutWrap}`}>
             <svg className={styles.donut} viewBox="0 0 72 72" aria-hidden="true">
               <circle cx="36" cy="36" r="28" className={styles.donutTrack} />
               {mix.map((m) => {
-                const len = (m.n / Math.max(1, cashiers.length)) * CIRC;
+                const len = (m.n / Math.max(1, checkoutUsers.length)) * CIRC;
                 const seg = <circle key={m.v} cx="36" cy="36" r="28" className={styles.donutSeg} stroke={m.color} strokeDasharray={`${Math.max(0, len - 2)} ${CIRC}`} strokeDashoffset={-donutOffset} />;
                 donutOffset += len;
                 return seg;
@@ -519,7 +539,7 @@ export default function DiscountLimitsAdmin() {
 
         <div className={`${styles.statCard} ${styles.statGreen}`}>
           <div className={styles.statMain}>
-            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="shield" size={16} /></span><div className="heading-with-info"><h3>Your authority</h3><InfoHint label="About your discount authority">Your role controls which limits you can assign to cashiers.</InfoHint></div></div>
+            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="shield" size={16} /></span><div className="heading-with-info"><h3>Your authority</h3><InfoHint label="About your discount authority">Your role controls which limits you can assign to checkout users.</InfoHint></div></div>
             <div>
               <div className={styles.statValue}>{canManage ? (authority.unlimited ? 'No cap' : pct(maximumAuthority)) : 'View only'}</div>
               <div className={styles.statMeta}>{canManage ? <><span className={styles.deltaGreen}>up to {pct(maximumAuthority)}</span></> : 'Ask an admin to change limits'}</div>
@@ -542,31 +562,32 @@ export default function DiscountLimitsAdmin() {
       </section>
 
       <div className={styles.mainGrid}>
-        {/* Cashier list */}
+        {/* Checkout users */}
         <section className={styles.listCard}>
           <div className={styles.listHeader}>
             <div>
-              <h2>Cashiers <span className={styles.countChip}>{filtered.length}</span></h2>
-              <p>Only cashiers bill customers, so only they need a limit.</p>
+              <h2>Checkout users <span className={styles.countChip}>{filtered.length}</span></h2>
             </div>
             <div className={styles.toolbarRight}>
               <PillDropdown heading="Store" ariaLabel="Filter by store" icon={<Icon name="store" size={14} />} value={locationFilter} options={[{ value: 'ALL', label: 'All stores' }, ...retailStores.map((l) => ({ value: l.id, label: l.name }))]} onChange={setLocationFilter} />
               <label className={styles.search}>
                 <Icon name="search" size={15} />
-                <input type="search" placeholder="Search cashier…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search cashiers" />
+                <input type="search" placeholder="Search by name, email or code…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search checkout users" />
               </label>
             </div>
           </div>
 
-          {filtered.length === 0 ? (
+          {directoryStatus === 'loading' ? <p role="status">Loading checkout users…</p>
+            : directoryStatus === 'error' ? <p>Checkout users could not be loaded.</p>
+            : filtered.length === 0 ? (
             <div className={styles.empty}>
-              <strong>{cashiers.length ? 'No cashier found' : 'No cashiers yet'}</strong>
-              <span>{cashiers.length ? 'Try another name or store.' : 'Add a cashier in the User Directory first.'}</span>
+              <strong>{checkoutUsers.length ? 'No matching users' : 'No checkout users'}</strong>
+              <span>{checkoutUsers.length ? 'Try another name or store.' : 'Give a user checkout access in Permissions to manage their discount limit here.'}</span>
               {filtersActive && <button type="button" className={styles.linkButton} onClick={resetFilters}>Clear search</button>}
             </div>
           ) : (
             <>
-              <div className={styles.boxHead}><span>Cashier</span><span>Limit</span><span className={styles.hideNarrow}>Last change</span><span /></div>
+              <div className={styles.boxHead}><span>User</span><span>Limit</span><span className={styles.hideNarrow}>Last change</span><span /></div>
               <ul className={styles.boxRows}>
                 {filtered.map((u) => {
                   const v = Number(u.discountLimitPercent);
@@ -578,7 +599,7 @@ export default function DiscountLimitsAdmin() {
                         <span className={`${styles.avatar} ${styles.avCashier}`}>{initials(displayName(u))}</span>
                         <div style={{ minWidth: 0 }}>
                           <strong>{displayName(u)}</strong>
-                          <small>{stores[0] || 'No store'}{stores.length > 1 ? ` +${stores.length - 1}` : ''}</small>
+                          <small>{roleLabels[u.role] ?? u.role} · {stores[0] || 'No store'}{stores.length > 1 ? ` +${stores.length - 1}` : ''}</small>
                         </div>
                       </div>
                       <div className={styles.limitCell}>
@@ -645,7 +666,7 @@ export default function DiscountLimitsAdmin() {
         </div>
       </div>
 
-      {/* Cashier panel */}
+      {/* User limit panel */}
       {viewing && (() => {
         const current = Number(viewing.discountLimitPercent);
         const tier = tierOf(current);
@@ -659,7 +680,7 @@ export default function DiscountLimitsAdmin() {
             onClose={closePerson}
             head={<>
               <span className={`${styles.avatar} ${styles.avCashier}`}>{initials(displayName(viewing))}</span>
-              <div><h2>{displayName(viewing)}</h2><p>Cashier · {viewing.employeeCode || viewing.email}</p></div>
+              <div><h2>{displayName(viewing)}</h2><p>{roleLabels[viewing.role] ?? viewing.role} · {viewing.employeeCode || viewing.email}</p></div>
             </>}
             footer={canManage ? (
               <>
@@ -690,7 +711,7 @@ export default function DiscountLimitsAdmin() {
                 )}
                 <label className={styles.field}>
                   <span>Reason for the change <em>required, saved in the history</em></span>
-                  <textarea value={reason} maxLength={500} placeholder="e.g. Promoted to senior cashier" onChange={(e) => { setReason(e.target.value); setFormError(''); }} />
+                  <textarea value={reason} maxLength={500} placeholder="e.g. Assigned a higher checkout limit" onChange={(e) => { setReason(e.target.value); setFormError(''); }} />
                 </label>
                 <div className={styles.reasonChips}>
                   {REASON_CHIPS.map((r) => <button key={r} type="button" onClick={() => setReason(r)}>{r}</button>)}
@@ -732,32 +753,32 @@ export default function DiscountLimitsAdmin() {
         );
       })()}
 
-      {/* Set for all cashiers panel */}
+      {/* Set for all checkout users panel */}
       {bulkOpen && (
         <Drawer
-          label="Set a limit for all cashiers"
+          label="Set a limit for checkout users"
           onClose={closeBulk}
-          head={<><span className={styles.headIcon}><Icon name="layers" /></span><div><h2>Set for all cashiers</h2><p>Give every cashier, or every cashier in one store, the same limit.</p></div></>}
+          head={<><span className={styles.headIcon}><Icon name="layers" /></span><div><h2>Set for all checkout users</h2><p>Apply the same limit to all checkout users or to those assigned to one store.</p></div></>}
           footer={<>
             <button type="button" className={styles.ghostButton} onClick={closeBulk}>Cancel</button>
-            <button type="submit" form="bulk-form" className={styles.primaryButton} disabled={saving || bulkTargets.length === 0}>{saving ? 'Saving…' : `Apply to ${bulkTargets.length} ${bulkTargets.length === 1 ? 'cashier' : 'cashiers'}`}</button>
+            <button type="submit" form="bulk-form" className={styles.primaryButton} disabled={saving || bulkTargets.length === 0}>{saving ? 'Saving…' : `Apply to ${bulkTargets.length} ${bulkTargets.length === 1 ? 'user' : 'users'}`}</button>
           </>}
         >
           <form id="bulk-form" className={styles.section} onSubmit={submitBulk} style={{ gap: 20 }}>
             <div className={styles.section}>
-              <p className={styles.sectionLabel}>Which cashiers</p>
+              <p className={styles.sectionLabel}>Choose stores</p>
               <div className={styles.roleChoices}>
                 {[{ id: 'ALL', name: 'All stores' }, ...retailStores].map((s) => (
                   <button key={s.id} type="button" className={`${styles.roleChoice} ${bulkStore === s.id ? styles.roleChoiceOn : ''}`} onClick={() => { setBulkStore(s.id); setFormError(''); }} aria-pressed={bulkStore === s.id}>
                     <strong>{s.name}</strong>
-                    <small>{storeCashierCount(s.id)} {storeCashierCount(s.id) === 1 ? 'cashier' : 'cashiers'}</small>
+                    <small>{storeUserCount(s.id)} {storeUserCount(s.id) === 1 ? 'user' : 'users'}</small>
                   </button>
                 ))}
               </div>
             </div>
             <LimitPicker value={bulkPercent} onChange={(v) => { setBulkPercent(v); setFormError(''); }} max={maximumAuthority} />
             <label className={styles.field}>
-              <span>Reason <em>required, saved for each cashier</em></span>
+              <span>Reason <em>required, saved for each user</em></span>
               <textarea value={bulkReason} maxLength={500} onChange={(e) => { setBulkReason(e.target.value); setFormError(''); }} />
             </label>
             <div className={styles.section}>
@@ -776,7 +797,7 @@ export default function DiscountLimitsAdmin() {
                   })}
                 </div>
               ) : (
-                <p className={styles.noHistory}>There are no cashiers in this store.</p>
+                <p className={styles.noHistory}>There are no checkout users in this store.</p>
               )}
             </div>
             {formError && <p className={styles.error}><Icon name="alert" size={15} /> {formError}</p>}

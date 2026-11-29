@@ -347,6 +347,7 @@ button.summaryCard:disabled { cursor: default; transform: none; box-shadow: none
 .boxRows { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .boxRow { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--retail-card); cursor: pointer; transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease; }
 .boxRow:hover { border-color: light-dark(#c8d6ea, #2f425d); box-shadow: 0 10px 22px -18px rgba(30, 50, 90, 0.5); transform: translateY(-1px); }
+.boxRow:has(.actions [aria-expanded="true"]) { position: relative; z-index: 1; }
 .boxRow:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .limitCell { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .limitCell b { display: block; font-size: 13px; font-weight: 650; white-space: nowrap; }

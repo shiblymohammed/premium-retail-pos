@@ -2,6 +2,7 @@
 
 import { useAccess } from '@/lib/permissions';
 import {
+  CalendarClock,
   ChartNoAxesColumn,
   Check,
   ChevronDown,
@@ -14,10 +15,12 @@ import {
   Package,
   Pencil,
   Plus,
+  ShieldCheck,
   UserRound,
   X,
 } from 'lucide-react';
 import { FormEvent, Suspense, useEffect, useMemo, useState } from 'react';
+import { ATTENDANCE_MANAGER_ROLES } from '@/components/layout/nav-data';
 import { getStoredSession } from '@/lib/auth';
 import { AdminModal } from '@/components/admin';
 import { PasswordDialog } from '@/components/admin/password-dialog';
@@ -32,7 +35,7 @@ const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/
 export interface ManagedUser {
   id: string;
   employeeId?: string;
-  employeeDetails?: { phone: string | null; address: string | null; designation: string | null; hireDate: string; monthlyBaseSalary: string | null };
+  employeeDetails?: { locationId?: string; phone: string | null; address: string | null; designation: string | null; hireDate: string; monthlyBaseSalary: string | null };
   name: string;
   email: string;
   employeeCode: string;
@@ -486,8 +489,17 @@ function UserDirectory() {
   };
 
   function userActions(user: ManagedUser) {
+    const attendanceScope = user.employeeDetails?.locationId ?? user.assignedLocationIds[0];
+    const attendanceParams = new URLSearchParams();
+    if (attendanceScope) attendanceParams.set('locationId', attendanceScope);
+    if (user.employeeCode) attendanceParams.set('q', user.employeeCode);
+    const canViewAttendance = can('staff.view', ATTENDANCE_MANAGER_ROLES.includes(currentUserRole))
+      || can('attendance.manage', ATTENDANCE_MANAGER_ROLES.includes(currentUserRole));
     return <AdminActionMenu label={`Actions for ${user.name || user.email}`}>
       <button type="button" onClick={() => openEditModal(user)}><Pencil size={15} aria-hidden="true" /> Edit account</button>
+      {canViewAttendance && user.employeeId && <Link href={`/attendance/manage?${attendanceParams}`}><CalendarClock size={15} aria-hidden="true" /> Attendance</Link>}
+      {currentUserRole === 'SUPER_ADMIN' && user.isActive && user.role !== 'SUPER_ADMIN' &&
+        <Link href={`/admin/sales-permissions?user=${encodeURIComponent(user.id)}`}><ShieldCheck size={15} aria-hidden="true" /> Permissions</Link>}
       {user.isActive
         ? <button type="button" className="admin-action-danger" onClick={() => setDeactivateUser(user)}><X size={15} aria-hidden="true" /> Deactivate account</button>
         : <button type="button" onClick={() => void handleToggleStatus(user.id)}><Check size={15} aria-hidden="true" /> Reactivate account</button>}
@@ -918,8 +930,6 @@ function UserDirectory() {
                 <div><dt>Status</dt><dd>{user.isActive ? 'Active' : 'Inactive'}</dd></div>
                 <div><dt>Locations</dt><dd>{user.assignedLocations.join(', ') || 'Unassigned'}</dd></div>
                 <div><dt>Joined</dt><dd>{user.joinedDate || '—'}</dd></div>
-                <div><dt>Discount limit</dt><dd>{user.discountLimitPercent}%</dd></div>
-                <div><dt>Overrides</dt><dd>{[user.canCancelSales && 'Voids', user.canProcessReturns && 'Returns', user.canCountStockAudits && 'Stock counts'].filter(Boolean).join(', ') || 'None'}</dd></div>
               </dl>
             </article>)}
           </div>
@@ -949,7 +959,7 @@ function UserDirectory() {
                   <th style={{ padding: '14px 20px', width: '30%' }}>USER IDENTITY</th>
                   <th style={{ padding: '14px 16px', width: '22%' }}>ASSIGNED STORE</th>
                   <th style={{ padding: '14px 16px', width: '18%' }}>JOINED DATE</th>
-                  <th style={{ padding: '14px 16px', width: '20%' }}>DISCOUNT CAP & PERMISSIONS</th>
+                  <th style={{ padding: '14px 16px', width: '20%' }}>STATUS</th>
                   <th style={{ padding: '14px 20px', width: '10%', textAlign: 'right' }}>ACTIONS</th>
                 </tr>
               </thead>
@@ -1072,41 +1082,8 @@ function UserDirectory() {
                           Joined {u.joinedDate}
                         </td>
 
-                        {/* Column 4: DISCOUNT CAP & PERMISSIONS */}
                         <td style={{ padding: '13px 16px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <span
-                              style={{
-                                padding: '3px 8px',
-                                borderRadius: '12px',
-                                background: u.discountLimitPercent > 0 ? 'var(--retail-accent-soft)' : 'var(--retail-raised)',
-                                color: u.discountLimitPercent > 0 ? 'var(--retail-accent-strong)' : 'var(--retail-muted)',
-                                border: u.discountLimitPercent > 0 ? '1px solid var(--retail-accent-line)' : '1px solid var(--retail-edge-strong)',
-                                fontSize: '11.5px',
-                                fontWeight: 700,
-                              }}
-                            >
-                              {u.discountLimitPercent > 0 ? `Max ${u.discountLimitPercent}% Disc` : '0% Cap'}
-                            </span>
-                            <div style={{ display: 'inline-flex', gap: '3px' }}>
-                              {u.canCancelSales && (
-                                <span title="Can void and cancel sales" style={{ padding: '2px 5px', borderRadius: '4px', background: '#fee2e2', color: '#dc2626', fontSize: '10.5px', fontWeight: 700 }}>
-                                  Void
-                                </span>
-                              )}
-                              {u.canProcessReturns && (
-                                <span title="Can process returns" style={{ padding: '2px 5px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', fontSize: '10.5px', fontWeight: 700 }}>
-                                  Return
-                                </span>
-                              )}
-                              {u.canCountStockAudits && (
-                                <span title="Can record stock audit counts" style={{ padding: '2px 5px', borderRadius: '4px', background: '#dcfce7', color: '#15803d', fontSize: '10.5px', fontWeight: 700 }}>
-                                  Audit
-                                </span>
-                              )}
-                            </div>
-                            <small className={u.isActive ? 'admin-active-label' : 'admin-inactive-label'}>{u.isActive ? 'Active' : 'Inactive'}</small>
-                          </div>
+                          <small className={u.isActive ? 'admin-active-label' : 'admin-inactive-label'}>{u.isActive ? 'Active' : 'Inactive'}</small>
                         </td>
 
                         <td style={{ padding: '13px 20px', textAlign: 'right' }}>

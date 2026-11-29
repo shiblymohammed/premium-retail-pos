@@ -435,9 +435,9 @@ body { font: 14px/1.5 var(--retail-font); }
 .admin-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; margin-bottom: 14px; }
 .admin-workspace :is(input, select, textarea) { max-width: 100%; background-color: var(--retail-card); color: var(--retail-ink); }
 .admin-action-trigger { display: inline-grid; place-items: center; min-width: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--retail-muted); }
-.admin-action-trigger:is(:hover, [aria-expanded="true"]), .admin-action-menu button:hover { background: var(--retail-raised); }
+.admin-action-trigger:is(:hover, [aria-expanded="true"]), .admin-action-menu :is(button, a):hover { background: var(--retail-raised); }
 .admin-action-menu { position: fixed; z-index: 450; width: min(240px, calc(100vw - 16px)); overflow: auto; overscroll-behavior: contain; padding: 5px; background: var(--retail-card); border: 1px solid var(--retail-edge-strong); border-radius: 12px; box-shadow: 0 8px 22px #0003; }
-.admin-action-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--retail-ink); text-align: left; font: inherit; }
+.admin-action-menu :is(button, a) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--retail-ink); text-align: left; font: inherit; text-decoration: none; }
 .admin-action-menu svg { flex: 0 0 auto; }
 .admin-action-menu .admin-action-danger { color: var(--feedback-bad); }
 .ui-feedback--toast { flex-wrap: wrap; }

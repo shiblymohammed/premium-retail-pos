@@ -13,7 +13,7 @@ export function AdminActionMenu({ label, children }: { label: string; children: 
 
   useEffect(() => {
     if (!open) return;
-    panel.current?.querySelector('button')?.focus({ preventScroll: true });
+    panel.current?.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) setAnchor(null);
     };
@@ -54,7 +54,7 @@ export function AdminActionMenu({ label, children }: { label: string; children: 
           right: Math.max(8, Math.min(window.innerWidth - 248, window.innerWidth - anchor.right)),
           maxHeight: room,
         }}
-        onClick={(event) => { event.stopPropagation(); if ((event.target as HTMLElement).closest('button')) close(true); }}
+        onClick={(event) => { event.stopPropagation(); if ((event.target as HTMLElement).closest('button, a[href]')) close(true); }}
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) close(false); }}
         onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); close(true); } }}>
         {children}

@@ -227,13 +227,20 @@ export default function AttendanceManagerPage() {
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
+    setSearch(new URLSearchParams(window.location.search).get('q') ?? '');
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     setRole(getStoredSession()?.user.role ?? '');
     setLoadingLocations(true);
     void attendanceRequest<Location[]>('/locations?isActive=true', controller.signal).then((available) => {
       setLocations(available);
       const scope = window.localStorage.getItem(LOCATION_KEY);
-      setLocationId(available.find((item) => item.name === scope)?.id ?? available[0]?.id ?? '');
+      const requested = new URLSearchParams(window.location.search).get('locationId');
+      setLocationId((current) => available.find((item) => item.id === current)?.id
+        ?? available.find((item) => item.id === requested)?.id
+        ?? available.find((item) => item.name === scope)?.id ?? available[0]?.id ?? '');
     }).catch((caught: Error) => {
       if (!controller.signal.aborted) setError(caught.message);
     }).finally(() => {
