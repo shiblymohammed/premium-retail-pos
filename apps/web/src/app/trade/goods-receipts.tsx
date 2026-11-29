@@ -22,7 +22,13 @@ type Receipt = {
   }>;
 };
 
-export function GoodsReceipts({ locationId, token, initialSearch }: { locationId: string; token: string; initialSearch: string }) {
+export function GoodsReceipts({ locationId, token, initialSearch, embedded = false }: {
+  locationId: string;
+  token: string;
+  initialSearch: string;
+  embedded?: boolean;
+}) {
+  const Heading = embedded ? 'h3' : 'h2';
   const [query, setQuery] = useState(initialSearch);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,10 +48,14 @@ export function GoodsReceipts({ locationId, token, initialSearch }: { locationId
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [locationId, query, retry, token]);
 
-  return <section className={styles.surface}>
+  return <section aria-label="Goods receipt history" className={embedded ? `${styles.surface} ${styles.embeddedReceipts}` : styles.surface}>
     <header className={styles.sectionHeader}>
-      <h2>Goods receipt history</h2>
-      <label className={styles.field}>Find receipt number<input type="search" maxLength={100} placeholder="Enter a goods receipt number" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <Heading>Goods receipt history</Heading>
+      <label className={styles.field}>Find receipt number
+        <input type="search" maxLength={100} placeholder="Receipt number" autoFocus={embedded}
+          value={query} onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={embedded ? (event) => { if (event.key === 'Enter') event.preventDefault(); } : undefined} />
+      </label>
     </header>
     {loading ? <p role="status">Loading receipts…</p>
       : error ? <Feedback tone="error" action={<button type="button" className="admin-secondary" onClick={() => setRetry((value) => value + 1)}>Retry</button>}>{error}</Feedback>

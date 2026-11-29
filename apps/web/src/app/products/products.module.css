@@ -745,3 +745,7 @@ button.chip:hover { filter: brightness(0.95); }
 .intakeOrder { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .intakeHint, .intakeRemaining { margin: 0; color: var(--retail-muted); font-size: 13px; }
 .intakeRemaining { grid-column: 1 / -1; }
+
+.intakeReceiptLookup { display: grid; gap: 8px; min-width: 0; }
+.intakeReceiptToggle { justify-self: start; display: inline-flex; align-items: center; gap: 7px; }
+.intakeReceiptToggle[aria-expanded='true'] svg:last-child { transform: rotate(180deg); }

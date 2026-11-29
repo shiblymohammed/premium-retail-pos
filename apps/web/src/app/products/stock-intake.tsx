@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import Link from 'next/link';
-import { PackageCheck } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ChevronDown, PackageCheck, Search } from 'lucide-react';
 import { AdminModal } from '@/components/admin';
+import { GoodsReceipts } from '../trade/goods-receipts';
 import { outstandingLines, type Order } from '../trade/purchase-data';
 import { Feedback } from '@/components/ui/feedback';
 import styles from './products.module.css';
@@ -36,6 +36,8 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
   const [ordersRetry, setOrdersRetry] = useState(0);
   const [supplierName, setSupplierName] = useState(purchaseOrder?.supplierName ?? '');
   const [receiptNumber, setReceiptNumber] = useState('');
+  const [receiptLookupOpen, setReceiptLookupOpen] = useState(false);
+  const receiptLookupId = useId();
   const [notes, setNotes] = useState('');
   const [query, setQuery] = useState('');
   const [lines, setLines] = useState<Line[]>(() => purchaseOrder ? receiptLines(purchaseOrder) : []);
@@ -185,11 +187,19 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
           </>}
           {supplierReceipt && (!requiresOrder || activeOrder) && <div className={styles.formRow}>
             <label className={styles.formGroup}>Supplier<input className={styles.modalInput} required readOnly={!!activeOrder} maxLength={200} value={supplierName} onChange={(event) => setSupplierName(event.target.value)} /></label>
-            <div className={styles.formGroup}>
-              <label>Goods receipt number<input className={styles.modalInput} required maxLength={100} value={receiptNumber} onChange={(event) => setReceiptNumber(event.target.value)} /></label>
+            <label className={styles.formGroup}>Goods receipt number
+              <input className={styles.modalInput} required maxLength={100} value={receiptNumber} onChange={(event) => setReceiptNumber(event.target.value)} />
+            </label>
+          </div>}
+          {supplierReceipt && locationId && <div className={styles.intakeReceiptLookup}>
+            <button type="button" className={`admin-secondary ${styles.intakeReceiptToggle}`} aria-expanded={receiptLookupOpen}
+              aria-controls={receiptLookupId} onClick={() => setReceiptLookupOpen((open) => !open)}>
+              <Search size={16} aria-hidden="true" /> Search recorded receipts <ChevronDown size={15} aria-hidden="true" />
+            </button>
+            <div id={receiptLookupId} hidden={!receiptLookupOpen}>
+              {receiptLookupOpen && <GoodsReceipts key={locationId} token={token} locationId={locationId} initialSearch={receiptNumber.trim()} embedded />}
             </div>
           </div>}
-              {supplierReceipt && locationId && <Link href={`/trade?${new URLSearchParams({ tab: 'receipts', locationId, ...(receiptNumber.trim() && { receipt: receiptNumber.trim() }) })}`} target="_blank" rel="noopener">Find a recorded receipt (opens in a new tab)</Link>}
           {!requiresOrder && <>
             <label className={styles.formGroup}>Find a product to add
               <input type="search" className={styles.modalInput} placeholder="Product name or SKU" value={query} onChange={(event) => setQuery(event.target.value)} />

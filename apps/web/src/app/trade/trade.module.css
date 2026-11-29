@@ -43,3 +43,15 @@
 .receipt { padding: 10px 12px; border: 1px solid var(--retail-edge); border-radius: 9px; overflow-wrap: anywhere; }
 .receipt summary { cursor: pointer; }
 .receipt summary :is(span, time) { margin-inline-start: 8px; color: var(--retail-muted); font-size: 13px; }
+
+.embeddedReceipts {
+  gap: 10px;
+  padding: 12px;
+  background: var(--retail-raised);
+}
+.embeddedReceipts .sectionHeader { gap: 8px 12px; }
+.embeddedReceipts .sectionHeader h3 { margin: 0; font-size: 15px; }
+.embeddedReceipts .field { flex: 1 1 190px; }
+.embeddedReceipts > p { margin: 0; }
+.embeddedReceipts .receiptList { max-height: 230px; overflow-y: auto; padding: 2px; }
+.embeddedReceipts .receipt { background: var(--retail-card); }
