@@ -6,7 +6,7 @@ import { Feedback } from '@/components/ui/feedback';
 import { getStoredSession } from '@/lib/auth';
 import { tradeRequest } from './trade-api';
 import styles from './trade.module.css';
-import { CreditCard, PackageCheck, ShoppingBag } from 'lucide-react';
+import { CreditCard, PackageCheck, ShoppingBag, Wallet } from 'lucide-react';
 import { LOCATION_KEY } from '@/components/layout/nav-data';
 import { StockIntake, type StockLocation, type StockVariant } from '../products/stock-intake';
 import { PurchaseOrders } from './purchase-orders';
@@ -17,13 +17,15 @@ import { CustomerCredit } from './customer-credit';
 export const dynamic = 'force-static';
 const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 
+type TradeTab = 'orders' | 'receipts' | 'payments' | 'credit';
+
 export default function TradePage() {
   const [token, setToken] = useState('');
   const [role, setRole] = useState('');
   const [locations, setLocations] = useState<StockLocation[]>([]);
   const [catalogue, setCatalogue] = useState<StockVariant[]>([]);
   const [locationId, setLocationId] = useState('');
-  const [tab, setTab] = useState<'orders' | 'receipts' | 'credit'>('orders');
+  const [tab, setTab] = useState<TradeTab>('orders');
   const [receiptSearch, setReceiptSearch] = useState('');
   const [receiving, setReceiving] = useState<Order | null>(null);
   const [reload, setReload] = useState(0);
@@ -80,7 +82,7 @@ export default function TradePage() {
     if (role && canCredit && !canOrder && !canPay && tab !== 'credit') setMode('credit');
   }, [role, canCredit, canOrder, canPay, tab]);
 
-  function setMode(next: 'orders' | 'receipts' | 'credit') {
+  function setMode(next: TradeTab) {
     setTab(next);
     setNotice('');
     if (next === 'credit' && location?.type !== 'RETAIL_STORE') {
@@ -98,6 +100,7 @@ export default function TradePage() {
         {(canOrder || canPay) && <>
           <button type="button" aria-pressed={tab === 'orders'} onClick={() => setMode('orders')}><ShoppingBag size={17} aria-hidden="true" /> Purchase orders</button>
           <button type="button" aria-pressed={tab === 'receipts'} onClick={() => setMode('receipts')}><PackageCheck size={17} aria-hidden="true" /> Goods receipts</button>
+          <button type="button" aria-pressed={tab === 'payments'} onClick={() => setMode('payments')}><Wallet size={17} aria-hidden="true" /> Supplier payments</button>
         </>}
         {canCredit && <button type="button" aria-pressed={tab === 'credit'} onClick={() => setMode('credit')}><CreditCard size={17} aria-hidden="true" /> Customer credit</button>}
       </div>
@@ -112,7 +115,7 @@ export default function TradePage() {
     {tab === 'orders' && canOrder && catalogueError && <Feedback tone="error" action={
       <button type="button" className="admin-secondary" onClick={() => setRetryCatalogue((value) => value + 1)}>Retry</button>
     }>{catalogueError}</Feedback>}
-    {token && location && tab === 'orders' && (canOrder || canPay) && <PurchaseOrders key={locationId} token={token} locationId={locationId} locationName={location.name} catalogue={catalogue}
+    {token && location && (tab === 'orders' || tab === 'payments') && (canOrder || canPay) && <PurchaseOrders key={locationId} view={tab} token={token} locationId={locationId} locationName={location.name} catalogue={catalogue}
       canPay={canPay} canOrder={canOrder} reload={reload} onReceive={setReceiving} />}
     {token && location && tab === 'receipts' && (canOrder || canPay) && <GoodsReceipts key={locationId} token={token} locationId={locationId} initialSearch={receiptSearch} />}
     {token && location?.type === 'RETAIL_STORE' && canCredit && tab === 'credit' && <CustomerCredit key={locationId} token={token} locationId={locationId} />}

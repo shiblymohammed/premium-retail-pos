@@ -14,8 +14,8 @@ import tradeStyles from './trade.module.css';
 type DraftLine = { item: StockVariant; quantity: string; unit: 'individual' | 'carton'; unitCost: string };
 const MAX_QUANTITY = 2147483647;
 const baseQuantity = (line: DraftLine) => Number(line.quantity) * (line.unit === 'carton' ? line.item.unitsPerCarton : 1);
-export function PurchaseOrders({ token, locationId, locationName, catalogue, canPay, canOrder, reload, onReceive }: {
-  token: string; locationId: string; locationName: string; catalogue: StockVariant[]; canPay: boolean; canOrder: boolean; reload: number; onReceive: (order: Order) => void;
+export function PurchaseOrders({ view, token, locationId, locationName, catalogue, canPay, canOrder, reload, onReceive }: {
+  view: 'orders' | 'payments'; token: string; locationId: string; locationName: string; catalogue: StockVariant[]; canPay: boolean; canOrder: boolean; reload: number; onReceive: (order: Order) => void;
 }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [selected, setSelected] = useState('');
@@ -24,8 +24,6 @@ export function PurchaseOrders({ token, locationId, locationName, catalogue, can
   const [supplierName, setSupplierName] = useState('');
   const [product, setProduct] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const [amount, setAmount] = useState('');
-  const [reference, setReference] = useState('');
   const [serial, setSerial] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -48,43 +46,37 @@ export function PurchaseOrders({ token, locationId, locationName, catalogue, can
     return () => controller.abort();
   }, [token, locationId, reload, serial]);
 
-  async function submit(event: FormEvent, payment?: Order) {
+  async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      if (payment) {
-        await tradeRequest(`/trade/orders/${payment.id}/payments`, token, undefined, { amount, reference });
-        setAmount(''); setReference('');
-      } else {
-        const saved = await tradeRequest<Order>('/trade/orders', token, undefined, {
-          locationId, number, supplierName, lines: lines.map((line) => ({
-            variantId: line.item.variantId, unitCost: line.unitCost, quantity: baseQuantity(line),
-          })),
-        });
-        setOrders((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
-        setSelected(saved.id); setOrderSearch('');
-        setCreateOpen(false); setNumber(''); setSupplierName(''); setLines([]);
-      }
+      const saved = await tradeRequest<Order>('/trade/orders', token, undefined, {
+        locationId, number, supplierName, lines: lines.map((line) => ({
+          variantId: line.item.variantId, unitCost: line.unitCost, quantity: baseQuantity(line),
+        })),
+      });
+      setOrders((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+      setSelected(saved.id); setOrderSearch('');
+      setCreateOpen(false); setNumber(''); setSupplierName(''); setLines([]);
       setSerial((value) => value + 1);
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the purchase record.');
+      setError(error instanceof Error ? error.message : 'Could not save the purchase order.');
     } finally { setBusy(false); }
   }
 
   const matchingOrders = orders.filter((item) => `${item.number} ${item.supplierName}`.toLowerCase().includes(orderSearch.trim().toLowerCase()));
   const arrived = receivedQuantities(order);
   const awaitingGoods = order?.lines.some((line) => line.quantity > (arrived.get(line.variantId) ?? 0));
-  const receivedCents = order?.lines.reduce((total, line) => total + (arrived.get(line.variantId) ?? 0) * Math.round(Number(line.unitCost) * 100), 0) ?? 0;
-  const paidCents = order?.payments.reduce((total, payment) => total + Math.round(Number(payment.amount) * 100), 0) ?? 0;
+  const showingPayments = view === 'payments';
 
   return <section className={styles.panel}>
-    <header className={tradeStyles.sectionHeader}><h2>Purchase orders</h2>
-      {canOrder && <button type="button" className="admin-primary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> New purchase order</button>}
+    <header className={tradeStyles.sectionHeader}><h2>{showingPayments ? 'Supplier payments' : 'Purchase orders'}</h2>
+      {!showingPayments && canOrder && <button type="button" className="admin-primary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> New purchase order</button>}
     </header>
-    {error && !createOpen && <Feedback tone="error">{error}</Feedback>}
-    {createOpen && <AdminModal isOpen title="New purchase order" subtitle={locationName} maxWidth="720px"
+    {error && (!createOpen || showingPayments) && <Feedback tone="error">{error}</Feedback>}
+    {!showingPayments && createOpen && <AdminModal isOpen title="New purchase order" subtitle={locationName} maxWidth="720px"
       onClose={() => { if (!busy) setCreateOpen(false); }}
       footer={<>
         <button type="button" className="admin-secondary" disabled={busy} onClick={() => setCreateOpen(false)}>Cancel</button>
@@ -135,9 +127,7 @@ export function PurchaseOrders({ token, locationId, locationName, catalogue, can
     {!loading && !orders.length && <p>No purchase orders at this location.</p>}
     {orders.length > 0 && <div className={styles.fields}>
       <label>Find purchase order<input type="search" placeholder="Order number or supplier" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} /></label>
-      <label>Purchase order<select value={matchingOrders.some((item) => item.id === selected) ? selected : ''} disabled={busy} onChange={(event) => {
-        setSelected(event.target.value); setAmount(''); setReference('');
-      }}>
+      <label>Purchase order<select value={matchingOrders.some((item) => item.id === selected) ? selected : ''} disabled={busy} onChange={(event) => setSelected(event.target.value)}>
         <option value="">Select an order</option>
         {matchingOrders.map((item) => <option key={item.id} value={item.id}>{item.number} · {item.supplierName}</option>)}
       </select></label>
@@ -146,35 +136,77 @@ export function PurchaseOrders({ token, locationId, locationName, catalogue, can
     {order && matchingOrders.some((item) => item.id === order.id) && <>
       <header className={tradeStyles.orderHeader}>
         <div><h3>Order {order.number}</h3><p>{order.supplierName}</p></div>
-        <span className={awaitingGoods ? tradeStyles.pending : tradeStyles.received}>
+        {!showingPayments && <span className={awaitingGoods ? tradeStyles.pending : tradeStyles.received}>
           {awaitingGoods ? (arrived.size ? 'Partially received' : 'Awaiting delivery') : 'Fully received'}
-        </span>
-        {canOrder && awaitingGoods && <button type="button" className="admin-primary"
+        </span>}
+        {!showingPayments && canOrder && awaitingGoods && <button type="button" className="admin-primary"
           disabled={busy || loading} onClick={() => onReceive(order)}><PackageCheck size={16} aria-hidden="true" /> Receive goods</button>}
       </header>
-      <div className={styles.scroll}><table>
-        <thead><tr><th>Product</th><th>Ordered</th><th>Received</th><th>Outstanding</th><th>Unit cost</th></tr></thead>
-        <tbody>{order.lines.map((line) => <tr key={line.variantId}>
-          <td>{line.variant.product.name} · {line.variant.sku}</td><td>{line.quantity} {line.variant.product.baseUnit}{line.quantity === 1 ? '' : 's'}</td>
-          <td>{arrived.get(line.variantId) ?? 0}</td><td>{line.quantity - (arrived.get(line.variantId) ?? 0)}</td><td>{money(line.unitCost, order.currency)}</td>
-        </tr>)}</tbody>
-      </table></div>
-      <p className={styles.muted}>Goods receipts · {order.receipts.map((receipt) => receipt.receiptNumber).join(', ') || 'None recorded'}</p>
-      <section className={tradeStyles.payments}><h3>Supplier payments</h3>
-        <dl className={tradeStyles.paymentTotals}>
-          <div><dt>Received value</dt><dd>{money(receivedCents / 100, order.currency)}</dd></div>
-          <div><dt>Paid</dt><dd>{money(paidCents / 100, order.currency)}</dd></div>
-          <div><dt>Balance due</dt><dd>{money((receivedCents - paidCents) / 100, order.currency)}</dd></div>
-        </dl>
-        {order.payments.length > 0 && <ul>{order.payments.map((payment) => <li key={payment.id}>
-          {money(payment.amount, order.currency)} · {payment.reference} · {payment.actor.email}
-        </li>)}</ul>}
-        {canPay && receivedCents > paidCents && <form className={styles.fields} onSubmit={(e) => void submit(e, order)}>
-          <label>Payment amount<input required type="number" min="0.01" step="0.01" max={(receivedCents - paidCents) / 100} value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
-          <label>Payment reference<input required maxLength={120} value={reference} onChange={(e) => setReference(e.target.value)} /></label>
-          <button className="admin-primary" disabled={busy}>Record supplier payment</button>
-        </form>}
-      </section>
+      {showingPayments ? <SupplierPayments key={order.id} order={order} token={token} canPay={canPay} loading={loading}
+        onRecorded={() => { setLoading(true); setSerial((value) => value + 1); }} /> : <>
+        <div className={styles.scroll}><table>
+          <thead><tr><th>Product</th><th>Ordered</th><th>Received</th><th>Outstanding</th><th>Unit cost</th></tr></thead>
+          <tbody>{order.lines.map((line) => <tr key={line.variantId}>
+            <td>{line.variant.product.name} · {line.variant.sku}</td><td>{line.quantity} {line.variant.product.baseUnit}{line.quantity === 1 ? '' : 's'}</td>
+            <td>{arrived.get(line.variantId) ?? 0}</td><td>{line.quantity - (arrived.get(line.variantId) ?? 0)}</td><td>{money(line.unitCost, order.currency)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <p className={styles.muted}>Goods receipts · {order.receipts.map((receipt) => receipt.receiptNumber).join(', ') || 'None recorded'}</p>
+      </>}
     </>}
   </section>;
+}
+
+function SupplierPayments({ order, token, canPay, loading, onRecorded }: {
+  order: Order; token: string; canPay: boolean; loading: boolean; onRecorded: () => void;
+}) {
+  const [amount, setAmount] = useState('');
+  const [reference, setReference] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [recorded, setRecorded] = useState(false);
+  const arrived = receivedQuantities(order);
+  const receivedCents = order.lines.reduce((total, line) => total + (arrived.get(line.variantId) ?? 0) * Math.round(Number(line.unitCost) * 100), 0);
+  const paidCents = order.payments.reduce((total, payment) => total + Math.round(Number(payment.amount) * 100), 0);
+  const due = (receivedCents - paidCents) / 100;
+
+  async function recordPayment(event: FormEvent) {
+    event.preventDefault();
+    if (busy || loading) return;
+    setBusy(true);
+    setError('');
+    setRecorded(false);
+    try {
+      await tradeRequest(`/trade/orders/${order.id}/payments`, token, undefined, { amount, reference });
+      setAmount('');
+      setReference('');
+      setRecorded(true);
+      onRecorded();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not record the supplier payment.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className={tradeStyles.payments}>
+    <dl className={tradeStyles.paymentTotals}>
+      <div><dt>Received value</dt><dd>{money(receivedCents / 100, order.currency)}</dd></div>
+      <div><dt>Paid</dt><dd>{money(paidCents / 100, order.currency)}</dd></div>
+      <div><dt>Balance due</dt><dd>{money(due, order.currency)}</dd></div>
+    </dl>
+    {recorded && <Feedback tone="success">Supplier payment recorded.</Feedback>}
+    {error && <Feedback tone="error">{error}</Feedback>}
+    {canPay && due > 0 && <form className={styles.fields} onSubmit={recordPayment}>
+      <label>Payment amount<input required type="number" min="0.01" step="0.01" max={due} disabled={busy || loading} value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+      <label>Payment reference<input required maxLength={120} disabled={busy || loading} value={reference} onChange={(event) => setReference(event.target.value)} /></label>
+      <button className="admin-primary" disabled={busy || loading}>{busy ? 'Recording…' : 'Record supplier payment'}</button>
+    </form>}
+    <section className={tradeStyles.paymentHistory}>
+      <h3>Payment history</h3>
+      {order.payments.length > 0 ? <ul>{order.payments.map((payment) => <li key={payment.id}>
+        {money(payment.amount, order.currency)} · {payment.reference} · {payment.actor.email}
+      </li>)}</ul> : <p className={tradeStyles.muted}>No supplier payments recorded for this order.</p>}
+    </section>
+  </div>;
 }
