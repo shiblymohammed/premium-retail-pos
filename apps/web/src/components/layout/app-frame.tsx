@@ -13,7 +13,7 @@ import {
   refreshStoredSession,
   AUTH_CHANGE_EVENT,
 } from '@/lib/auth';
-import { ALL_NAV_GROUPS, LOCATION_KEY } from './nav-data';
+import { ALL_NAV_GROUPS, LOCATION_KEY, SHOW_STOCK_COUNTS } from './nav-data';
 import { WorkspaceTools } from './workspace-tools';
 import { Sidebar } from './sidebar';
 import { ThemeControl } from './theme-control';
@@ -332,7 +332,8 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
           ...group,
           links: group.links.filter(
             (link) => routeAccess(link.href, hasDefaultRole(link.roles)) &&
-              (link.href !== '/audits' || !requiresStockCountPermission || (auditCapabilityLoaded && canCountStockAudits) || overrides['stock.auditManagement'] === true) &&
+              (link.href !== '/audits' || (SHOW_STOCK_COUNTS &&
+                (!requiresStockCountPermission || (auditCapabilityLoaded && canCountStockAudits) || overrides['stock.auditManagement'] === true))) &&
               (link.href !== '/sales-controls' || (saleCapabilityLoaded && (isSuperUser || canAccessSaleControls)))
           ),
         }))

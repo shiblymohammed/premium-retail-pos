@@ -4,7 +4,7 @@ import { ArrowDownToLine, ArrowLeftRight, ArrowRight, Box, ClipboardCheck, Clock
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { AuthSession } from '@/lib/auth';
-import { LOCATION_KEY } from '@/components/layout/nav-data';
+import { LOCATION_KEY, SHOW_STOCK_COUNTS } from '@/components/layout/nav-data';
 import { metric, read, type Load } from './data';
 import styles from './dashboard.module.css';
 
@@ -113,7 +113,7 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
     }
     load('stock', `/reports/stock?locationId=${id}`);
     load('transfers', '/transfers');
-    load('audits', `/audits/locations/${id}/sessions`);
+    if (SHOW_STOCK_COUNTS) load('audits', `/audits/locations/${id}/sessions`);
     if (store) {
       load('day', `/attendance/locations/${id}/today`);
       load('sales', `/reports/sales-summary?locationId=${id}`);
@@ -136,6 +136,9 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
     if (Number.isFinite(amount)) todaysSales = new Intl.NumberFormat('en', { style: 'currency', currency: companyCurrency }).format(amount);
   }
   const transferCount = (filter: (transfer: Transfer) => boolean) => measure(transfers, (rows) => rows.filter(filter).length);
+  const stockCountItems: WorkItem[] = SHOW_STOCK_COUNTS
+    ? [{ label: 'Open stock counts', value: auditCount, icon: ClipboardCheck, href: '/audits', note: 'Active counts and counts awaiting review' }]
+    : [];
   const items: WorkItem[] = store ? [
     { label: 'Net sales today', value: todaysSales, icon: ReceiptText, href: '/reports?tab=sales', note: 'Finalized sales for the store’s local day' },
     { label: 'Late check-ins today', value: late, icon: UsersRound, href: '/attendance/manage', note: 'Recorded arrivals after the scheduled start' },
@@ -145,11 +148,11 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
     { label: 'Dispatches to prepare', value: transferCount((row) => row.sourceLocationId === location?.id && ['APPROVED', 'PARTIALLY_DISPATCHED'].includes(row.status)), icon: Truck, href: '/operations', note: 'Approved stock still awaiting dispatch' },
     { label: 'Replenishment requests', value: measure(desk.replenishments, (rows) => rows.filter((row) => row.status === 'DRAFT' && (row.sourceLocation?.id ?? row.sourceLocationId) === location?.id).length), icon: PackageCheck, href: '/operations#replenishment-heading', note: 'Suggested transfers awaiting review' },
     { label: 'Negative stock balances', value: stockDiscrepancies, icon: TriangleAlert, href: '/products', note: 'Variants with available stock below zero' },
-    { label: 'Open stock counts', value: auditCount, icon: ClipboardCheck, href: '/audits', note: 'Active counts and counts awaiting review' },
+    ...stockCountItems,
   ] : [
     { label: 'Incoming transfers', value: transferCount((row) => row.destLocationId === location?.id && transit.includes(row.status)), icon: ArrowDownToLine, href: '/operations', note: 'Inbound shipments still to receive' },
     { label: 'Receipt discrepancies', value: transferCount((row) => row.destLocationId === location?.id && Boolean(row.lines?.some((line) => (line.damagedQtyBase ?? 0) + (line.shortQtyBase ?? 0) + (line.excessQtyBase ?? 0) > 0))), icon: TriangleAlert, href: '/operations', note: 'Inbound records with missing, damaged or extra units' },
-    { label: 'Open stock counts', value: auditCount, icon: ClipboardCheck, href: '/audits', note: 'Active counts and counts awaiting review' },
+    ...stockCountItems,
     { label: 'Low stock variants', value: lowStock, icon: PackageSearch, href: '/products', note: 'At or below the reorder level' },
   ];
 
@@ -167,7 +170,7 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
         <section className={styles.deskPanel}><h2>Quick access</h2>
           <ResourceLink href={store ? '/attendance/manage' : '/operations'} title={store ? 'Attendance' : 'Transfers'} description={store ? 'Review the store’s shift records' : 'Open the transfer queue'} icon={store ? UsersRound : ArrowLeftRight} />
           <ResourceLink href="/products" title="Products & stock" description="Browse the catalogue and available stock" icon={Box} />
-          <ResourceLink href="/audits" title="Stock counts" description="Open current and past counts" icon={ClipboardCheck} />
+          {SHOW_STOCK_COUNTS && <ResourceLink href="/audits" title="Stock counts" description="Open current and past counts" icon={ClipboardCheck} />}
         </section>
       </div>
     </>}
