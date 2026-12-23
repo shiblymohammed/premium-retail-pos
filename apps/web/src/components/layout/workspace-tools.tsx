@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight, BellRing, Check, ChevronDown, CircleHelp, LockKeyhole, DoorOpen, MapPinned, ScanSearch, Shield, SlidersHorizontal, UserRoundCog } from 'lucide-react';
+import { ArrowRight, BellRing, Check, ChevronDown, CircleHelp, LockKeyhole, DoorOpen, MapPinned, RefreshCw, ScanSearch, Shield, SlidersHorizontal, UserRoundCog } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ConfirmAction } from '@/components/ui/confirm-action';
@@ -35,6 +35,15 @@ export function WorkspaceTools({
   userInitials, rawRole, isProfileOpen, setIsProfileOpen, handleSignOut, links,
 }: WorkspaceToolsProps) {
   const [localPanel, setLocalPanel] = useState<'search' | 'notifications' | null>(null);
+  const [confirmRefresh, setConfirmRefresh] = useState(false);
+  const edited = useRef(false);
+  useEffect(() => {
+    const markEdited = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('main')) edited.current = true;
+    };
+    document.addEventListener('input', markEdited);
+    return () => document.removeEventListener('input', markEdited);
+  }, []);
   const [confirmLock, setConfirmLock] = useState(false);
   const [lockNotice, setLockNotice] = useState<'setup' | 'error' | null>(null);
   const [inbox, setInbox] = useState<Inbox>();
@@ -170,6 +179,14 @@ export function WorkspaceTools({
         )}
       </div>
       <div className="utility-icon-group">
+        <button type="button" className="utility-button" aria-label="Refresh page" data-tip="Refresh page"
+          onClick={() => {
+            closePanels();
+            if (edited.current || window.location.pathname.startsWith('/pos-terminal')) setConfirmRefresh(true);
+            else window.location.reload();
+          }}>
+          <RefreshCw size={18} aria-hidden="true" />
+        </button>
         <div className="utility-wrap">
           <button type="button" className="utility-button" data-tool="search" data-tip={supportsUserLookup ? 'Find pages or users' : 'Find workspace pages'} aria-label="Search" aria-expanded={panel === 'search'} onClick={() => toggle('search')}><ScanSearch size={19} aria-hidden="true" /></button>
           {panel === 'search' && <div className="utility-popover utility-search" role="search">
@@ -227,6 +244,10 @@ export function WorkspaceTools({
         action={lockNotice === 'setup' ? <a className="ui-feedback-action" href="/settings?panel=pin">Create PIN</a> : undefined}>
         {lockNotice === 'setup' ? 'Create a device PIN to lock this screen.' : 'Could not lock this screen on this device.'}
       </Feedback>}
+      {confirmRefresh && <ConfirmAction title="Refresh this page?" confirmLabel="Refresh" cancelLabel="Stay here"
+        onCancel={() => setConfirmRefresh(false)} onConfirm={() => window.location.reload()}>
+        Refreshing clears any unsaved changes and the current basket.
+      </ConfirmAction>}
       {confirmLock && <ConfirmAction title="Lock this screen?" confirmLabel="Yes, lock" cancelLabel="No, keep working"
         onCancel={() => setConfirmLock(false)} onConfirm={() => {
           setConfirmLock(false);

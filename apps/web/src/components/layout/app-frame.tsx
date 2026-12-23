@@ -27,7 +27,7 @@ export interface AppFrameLayoutProps {
 export function AppFrameLayout({ children }: AppFrameLayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const [collapsed, setCollapsed] = useState(true);
+  const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [location, setLocation] = useState('All retail locations');
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
@@ -42,7 +42,6 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   useEffect(() => {
-    setCollapsed(window.localStorage.getItem('premium-retail-navigation') !== 'expanded');
     const storedLoc = window.localStorage.getItem(LOCATION_KEY);
     if (storedLoc) setLocation(storedLoc);
     let cancelled = false;
@@ -222,11 +221,7 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
     window.dispatchEvent(new CustomEvent('premium-retail-location-change', { detail: value }));
   };
 
-  const toggleSidebar = () =>
-    setCollapsed((value) => {
-      window.localStorage.setItem('premium-retail-navigation', value ? 'expanded' : 'compact');
-      return !value;
-    });
+  const toggleSidebar = () => setCollapsed((value) => !value);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
