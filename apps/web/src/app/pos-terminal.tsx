@@ -318,6 +318,7 @@ export default function PosTerminal() {
   const [catalogSort, setCatalogSort] = useState<'name' | 'price-low' | 'price-high'>('name');
   const [stockBalances, setStockBalances] = useState<Record<string, StockBalance>>({});
   const [stockError, setStockError] = useState('');
+  const [amountLimit, setAmountLimit] = useState<number | null>(null);
   const [discountLimit, setDiscountLimit] = useState(0);
   const [salesPermissions, setSalesPermissions] = useState<SalesPermissions>({ canCancelSales: false, canProcessReturns: false });
   const [invoiceSearch, setInvoiceSearch] = useState('');
@@ -434,8 +435,9 @@ export default function PosTerminal() {
   const stockBlocksCheckout = isOnline && !stockError && !saleRetryPending && cart.some(hasStockShortage);
   const drawerBlocksCheckout = terminal?.location.requireCheckoutDrawer && !cashDrawerId && !saleRetryPending;
   const auditBlocksCheckout = Boolean(terminal?.location.isAuditLocked && !saleRetryPending);
+  const overLimit = amountLimit == null ? saleTotals.percent > discountLimit + 0.000001 : saleTotals.discount > amountLimit;
   const checkoutDisabled = auditBlocksCheckout || busy || !!removingVariantId || drawerBlocksCheckout || cart.length === 0 || cart.some((line) => !baseQuantity(line))
-    || stockBlocksCheckout || saleTotals.invalid || (!saleRetryPending && saleTotals.percent > discountLimit + 0.000001);
+    || stockBlocksCheckout || saleTotals.invalid || (!saleRetryPending && overLimit);
   const [cashPreferences, setCashPreferences] = useState<Partial<UserPreferences>>({});
   const cashAmount = Number(cashTendered);
   const validateCashTender = paymentMethod === 'CASH' && !saleRetryPending;
@@ -823,6 +825,7 @@ export default function PosTerminal() {
     });
     if (!discountResponse.ok) throw new Error(await readError(discountResponse));
     const discountPayload = await discountResponse.json();
+    setAmountLimit(discountPayload.data.discountLimitAmount == null ? null : Number(discountPayload.data.discountLimitAmount));
     setDiscountLimit(discountPayload.data.unlimited ? 100 : Number(discountPayload.data.discountLimitPercent || 0));
     const salesPermissionsResponse = await fetch(`${API_BASE}/users/me/sales-permissions`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -1055,8 +1058,8 @@ export default function PosTerminal() {
       return;
     }
     if (stockBlocksCheckout || drawerBlocksCheckout) return;
-    if (saleTotals.percent > discountLimit + 0.000001) {
-      setError(`Discount exceeds your assigned ${discountLimit.toFixed(2)}% limit.`);
+    if (overLimit) {
+      setError(`Discount exceeds your assigned ${amountLimit == null ? discountLimit.toFixed(2)+"%" : formatMoney(amountLimit)} limit.`);
       return;
     }
     setBusy(true);
@@ -1553,9 +1556,9 @@ export default function PosTerminal() {
                 <input type="number" min="0" max={percentage ? 100 : saleTotals.gross} step="0.01" value={billDiscount}
                   disabled={saleRetryPending || Object.values(lineDiscounts).some((value) => Number(value) > 0)}
                   onChange={(event) => setBillDiscount(event.target.value)} />
-                <small>Limit {discountLimit.toFixed(2)}%</small>
+                <small>{checkoutRole === 'SUPER_ADMIN' ? 'No cap' : 'Limit ' + (amountLimit == null ? discountLimit.toFixed(2)+'%' : formatMoney(amountLimit))}</small>
               </label>}
-              {saleTotals.invalid ? <p className="discount-warning">Discount exceeds the price.</p> : saleTotals.percent > discountLimit + 0.000001 && <p className="discount-warning">Discount exceeds your assigned limit.</p>}
+              {saleTotals.invalid ? <p className="discount-warning">Discount exceeds the price.</p> : overLimit && <p className="discount-warning">Discount exceeds your assigned limit.</p>}
               {auditBlocksCheckout && <p className="basket-stock-warning" role="status">Checkout is paused while this store’s stock count is open.</p>}
               {stockBlocksCheckout && <p className="basket-stock-warning" role="status">Reduce the flagged quantities or restock to continue.</p>}
               {drawerBlocksCheckout && <div className="checkout-drawer-required">

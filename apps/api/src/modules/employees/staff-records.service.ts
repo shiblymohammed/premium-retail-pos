@@ -15,7 +15,7 @@ const employeeFields = {
   designation: true, hireDate: true, phone: true, address: true, isActive: true,
   location: { select: { name: true, company: { select: { currency: true, timezone: true } } } },
   user: { select: { email: true, role: true, canCancelSales: true, canProcessReturns: true,
-    canCountStockAudits: true, discountLimitPercent: true, permissionOverrides: true } },
+    canCountStockAudits: true, discountLimitAmount: true, discountLimitPercent: true, permissionOverrides: true } },
 } satisfies Prisma.EmployeeSelect;
 
 const payrollFields = {

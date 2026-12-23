@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useState, type FormEvent } from 'react';
+import styles from './account-fields.module.css';
 import { KeyRound } from 'lucide-react';
 import { AdminModal } from './admin-modal';
 import { Feedback } from '@/components/ui/feedback';
@@ -45,6 +46,7 @@ export function PasswordDialog({ token, staff, onClose, onSaved }: {
     }
   }
 
+  const [visible, setVisible] = useState(false);
   const title = staff ? 'Reset password' : 'Change my password';
   return <AdminModal isOpen title={title} badgeIcon={<KeyRound size={20} aria-hidden="true" />}
     subtitle={staff ? `Set a new password for ${staff.email}. Their existing sessions will end.` : 'You’ll be signed out on all devices. Sign in again with your new password.'}
@@ -53,14 +55,15 @@ export function PasswordDialog({ token, staff, onClose, onSaved }: {
       <button type="button" className="admin-secondary" disabled={busy} onClick={onClose}>Cancel</button>
       <button type="submit" form={formId} className="admin-primary" disabled={busy}>{busy ? 'Saving…' : title}</button>
     </>}>
-    <form id={formId} onSubmit={save} className="admin-form-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
-      {!staff && <label>Current password<input autoFocus required type="password" autoComplete="current-password" maxLength={72}
+    <form id={formId} onSubmit={save} className={styles.password}>
+      {!staff && <label>Current password<input autoFocus required type={visible?'text':'password'} autoComplete="current-password" maxLength={72}
         value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={busy} /></label>}
-      <label>New password<input autoFocus={Boolean(staff)} aria-describedby={formId + '-hint'} required type="password" autoComplete="new-password" minLength={12} maxLength={72}
+      <label>New password<input autoFocus={Boolean(staff)} aria-describedby={formId + '-hint'} required type={visible?'text':'password'} autoComplete="new-password" minLength={12} maxLength={72}
         value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={busy} /></label>
       <small id={formId + '-hint'}>Use at least 12 characters. The maximum is 72 bytes.</small>
-      <label>Confirm new password<input required type="password" autoComplete="new-password" minLength={12} maxLength={72}
+      <label>Confirm new password<input required type={visible?'text':'password'} autoComplete="new-password" minLength={12} maxLength={72}
         value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy} /></label>
+      <label className={styles.reveal}><input type="checkbox" checked={visible} onChange={e=>setVisible(e.target.checked)}/>Show passwords</label>
       {error && <Feedback tone="error">{error}</Feedback>}
     </form>
   </AdminModal>;

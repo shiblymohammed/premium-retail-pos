@@ -1,4 +1,5 @@
 'use client';
+import { DiscountField } from '@/components/admin/discount-field';
 
 import { useAccess } from '@/lib/permissions';
 import {
@@ -52,6 +53,7 @@ export interface ManagedUser {
 }
 
 type PermissionPreset = {
+  discountLimitAmount: number;
   canProcessReturns: boolean;
   canCancelSales: boolean;
   canCountStockAudits: boolean;
@@ -64,7 +66,7 @@ const permissionFields = [
   ['canCountStockAudits', 'Grant stock count entry'],
 ] as const;
 
-type ManagedLocation = { id: string; name: string };
+type ManagedLocation = { currency?: string; id: string; name: string };
 
 const ROLE_OPTIONS = [
   { value: 'ALL', label: 'All Roles' },
@@ -150,6 +152,7 @@ function UserDirectory() {
   const [permissionDefinitionError, setPermissionDefinitionError] = useState('');
   const [accessOverrides, setAccessOverrides] = useState<Record<string, boolean>>({});
   const [presetError, setPresetError] = useState('');
+  const [limitText,setLimitText] = useState('0');
   const [permissionOverrides, setPermissionOverrides] = useState<Partial<PermissionPreset>>({});
   const preset = presets[formRole];
   const [formLocations, setFormLocations] = useState<string[]>([]);
@@ -230,7 +233,7 @@ function UserDirectory() {
       .then(async ([usersResponse, locationsResponse]) => {
         if (!usersResponse.ok || !locationsResponse.ok) throw new Error('Could not load users and locations from the API.');
         const [userPayload, locationPayload] = await Promise.all([usersResponse.json(), locationsResponse.json()]);
-        const locationRecords: ManagedLocation[] = Array.isArray(locationPayload.data) ? locationPayload.data.map((location: any) => ({ id: location.id, name: location.name })) : [];
+        const locationRecords: ManagedLocation[] = Array.isArray(locationPayload.data) ? locationPayload.data.map((location: any) => ({ id: location.id, name: location.name, currency: location.company?.currency })) : [];
         setAvailableLocations(locationRecords);
         const locationNameById = new Map(locationRecords.map((location) => [location.id, location.name]));
         const mapped: ManagedUser[] = Array.isArray(userPayload.data) ? userPayload.data.map((user: any) => ({
@@ -301,7 +304,7 @@ function UserDirectory() {
     setFormDesignation('');
     setFormSalary('');
     setFormRole('CASHIER');
-    setPermissionOverrides({});
+    setLimitText('0'); setPermissionOverrides({});
     setAccessOverrides({});
     setFormLocations([]);
     setIsModalOpen(true);
@@ -1244,7 +1247,7 @@ function UserDirectory() {
                   </label>
                   <select id="user-role"
                     value={formRole}
-                    onChange={(event) => { setFormRole(event.target.value as ManagedUser['role']); setPermissionOverrides({}); setAccessOverrides({}); }}
+                    onChange={(event) => { setFormRole(event.target.value as ManagedUser['role']); setLimitText('0'); setPermissionOverrides({}); setAccessOverrides({}); }}
                     style={{ width: '100%', padding: '9px 12px', borderRadius: '7px', border: '1px solid var(--retail-edge-strong)', fontSize: '13px', background: 'var(--retail-card)' }}
                   >
                     <option value="CASHIER">Cashier (POS Lane)</option>
@@ -1271,16 +1274,16 @@ function UserDirectory() {
                       onChange={(event) => setPermissionOverrides((current) => ({ ...current, [field]: event.target.checked }))} />
                     <span>{label} <small>Default {preset[field] ? 'allowed' : 'off'}</small></span>
                   </label>)}
-                  <label>Maximum discount (%)
-                    <input type="number" min="0" max="100" step="0.01" value={permissionOverrides.discountLimitPercent ?? preset.discountLimitPercent}
-                      disabled={currentUserRole !== 'SUPER_ADMIN' || savingUser} onChange={(event) => {
-                        const value = event.target.value;
-                        setPermissionOverrides((current) => ({ ...current, discountLimitPercent: value === '' ? undefined : Number(value) }));
-                      }} />
-                    <small>Default {preset.discountLimitPercent}%</small>
-                  </label>
+                  <DiscountField percent={permissionOverrides.discountLimitPercent != null}
+                    currency={availableLocations.find(l=>formLocations.includes(l.id))?.currency ?? (new Set(availableLocations.map(l=>l.currency)).size === 1 ? availableLocations[0]?.currency : undefined)}
+                    value={limitText}
+                    disabled={currentUserRole !== 'SUPER_ADMIN' || savingUser}
+                    change={(percent,raw)=>{setLimitText(raw); setPermissionOverrides(current=>({...current,
+                      discountLimitPercent:percent ? Number(raw) : undefined,
+                      discountLimitAmount:percent ? undefined : Number(raw),
+                    })); }}/>
                   {currentUserRole === 'SUPER_ADMIN' && Object.keys(permissionOverrides).length > 0 &&
-                    <button type="button" className="admin-secondary" onClick={() => setPermissionOverrides({})}>Reset to preset</button>}
+                    <button type="button" className="admin-secondary" onClick={() => { setLimitText('0'); setPermissionOverrides({}); }}>Reset to preset</button>}
                 </> : <p role="status">{presetError || 'Loading role preset…'}</p>}
               </fieldset>}
 

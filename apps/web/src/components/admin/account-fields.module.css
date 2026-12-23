@@ -1,0 +1,8 @@
+.limit,.password { display:grid; gap:16px; color:var(--retail-ink); width:100%; min-width:0 }
+.limit { grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr)); grid-column:1/-1; margin:12px 0 }
+.limit.limit label,.password.password label { display:grid; gap:7px; align-content:end; font-size:13px; font-weight:650; margin:0; min-width:0 }
+.limit.limit input,.limit.limit select,.password.password input { box-sizing:border-box; font:inherit; font-weight:400; width:100%; min-width:0; height:42px; border:1px solid var(--retail-edge,#d4d8d6); background:var(--retail-card); color:inherit; border-radius:10px; padding:0 12px }
+.limit select:focus,.limit input:focus,.password input:focus { outline:2px solid var(--retail-accent-strong); outline-offset:2px }
+.password small { margin-top:-10px; color:var(--retail-muted); font-size:12px; line-height:1.5 }
+.password .reveal { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--retail-muted) }
+.password.password input[type=checkbox] { width:16px; height:16px; accent-color:var(--retail-accent-strong) }

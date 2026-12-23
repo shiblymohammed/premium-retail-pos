@@ -143,6 +143,7 @@ model User {
   email                String    @unique
   passwordHash         String    @map("password_hash")
   role                 Role
+  discountLimitAmount Decimal? @map("discount_limit_amount") @db.Decimal(12, 2)
   discountLimitPercent Decimal   @default(0) @map("discount_limit_percent") @db.Decimal(5, 2)
   canCancelSales       Boolean   @default(false) @map("can_cancel_sales")
   canProcessReturns    Boolean   @default(false) @map("can_process_returns")

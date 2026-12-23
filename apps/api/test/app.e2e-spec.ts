@@ -117,6 +117,16 @@ describe('API runtime (e2e)', () => {
       const cashier = await account(Role.CASHIER);
       const employee = await db.employee.create({data:{userId:cashier.id, locationId, firstName:'Test',lastName:'Employee',
         employeeCode:randomUUID(),hireDate:new Date()}});
+      const limit = '/api/v1/users/'+cashier.id+'/discount-limit';
+      const changeLimit = (body:object) => server.patch(limit).set('Authorization',admin.auth).send({...body, reason:'Test limit'});
+      await changeLimit({discountLimitAmount: 125.50}).expect(200);
+      const readLimit = async () => (await server.get('/api/v1/users/me/discount-limit').set('Authorization',cashier.auth).expect(200)).body.data;
+      expect((await readLimit()).discountLimitAmount).toBe('125.5');
+      await changeLimit({discountLimitPercent: 10,discountLimitAmount: 10}).expect(400);
+      await changeLimit({discountLimitPercent: 10}).expect(200);
+      expect(await readLimit()).toMatchObject({discountLimitAmount:null,discountLimitPercent:'10'});
+      await changeLimit({discountLimitAmount: 0}).expect(200);
+      expect((await readLimit()).discountLimitAmount).toBe('0');
       const roster = async () => (await server.get('/api/v1/pos/roster').set('Authorization',cashier.auth).expect(200)).body.data;
       const date = (await roster()).dates[2];
       const assignment = {employeeId:employee.id,locationId,date,assigned:true};

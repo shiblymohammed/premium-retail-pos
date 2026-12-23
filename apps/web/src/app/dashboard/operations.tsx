@@ -4,80 +4,12 @@ import { useEffect, useState } from 'react';
 import { getData, API_BASE } from './data';
 import styles from './operations.module.css';
 
-async function save(token: string, path: string, body: unknown) {
+export async function save(token: string, path: string, body: unknown) {
   const response = await fetch(API_BASE + path, {
     method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.message || 'Unable to save changes.');
-}
-
-type Person = { id:string; name:string; locationId:string; self:boolean; days:string[] };
-type Week = { dates:string[]; today:string; people:Person[]; locations:{id:string; name:string}[] };
-const dayLabel = (date:string) => new Date(date).toLocaleDateString('en-GB', { weekday:'short', day:'numeric', month:'short', timeZone:'UTC' });
-
-export function Roster({token, managed=false}: {token:string; managed?:boolean}) {
-  const [offset, setOffset] = useState(0);
-  const [week, setWeek] = useState<Week>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(''); setWeek(undefined);
-    getData<Week>('/pos/roster?week='+offset, token, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setWeek(result); })
-      .catch(() => { if (!controller.signal.aborted) setError('Could not load duty dates.'); });
-    return () => controller.abort();
-  }, [offset, token]);
-
-  async function toggle(person:Person, date:string) {
-    if (!week || busy) return;
-    const assigned = !person.days.includes(date);
-    setBusy(true); setError('');
-    try {
-      await save(token, '/pos/roster', { employeeId:person.id, locationId:person.locationId, date, assigned });
-      setWeek({...week, people:week.people.map(p => p.id !== person.id ? p :
-        {...p, days: assigned ? [...p.days, date] : p.days.filter(d => d !== date)})});
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save duty.'); }
-    finally { setBusy(false); }
-  }
-  const own = week?.people.find(p => p.self);
-  return <section className={styles.panel}>
-    <div className={styles.row}>
-      <strong>{managed ? 'Duty roster' : 'My duty days'}</strong>
-      <div className={styles.tools}>
-        <button disabled={busy || offset <= -999} onClick={() => setOffset(offset-1)}>← Previous</button>
-        <button disabled={busy || !offset} onClick={() => setOffset(0)}>This week</button>
-        <button disabled={busy || offset >= 999} onClick={() => setOffset(offset+1)}>Next →</button>
-      </div>
-    </div>
-    {error && <p role="alert">{error}</p>}
-    {week && <>
-      <small>{dayLabel(week.dates[0])} – {dayLabel(week.dates[6])} {week.dates[6].slice(0,4)}</small>
-      {own && <p>{managed && 'My duty days · '}{own.days.length ? [...own.days].sort().map(dayLabel).join(' · ') : 'No duty assigned this week.'}</p>}
-      {!managed && !own && <p>No active employee profile linked.</p>}
-      {managed && <details open={week.people.length < 8}>
-        <summary>Assign duty days</summary>
-        <p>Select a day to assign it. Select it again to remove it. Changes save immediately.</p>
-        {!week.locations.length && <p>No assigned workplace.</p>}
-        {week.locations.map(location => {
-          const staff = week.people.filter(p => !p.self && p.locationId === location.id);
-          return <div key={location.id}>
-            <strong>{location.name}</strong>
-            {!staff.length && <p>No active staff at this location.</p>}
-            {staff.map(p => <div className={styles.person} key={p.id}>
-              <span>{p.name}</span>
-              <div className={styles.days}>{week.dates.map(date => <button key={date}
-                aria-label={p.name+' '+dayLabel(date)} aria-pressed={p.days.includes(date)}
-                disabled={busy} onClick={() => void toggle(p,date)}>
-                {p.days.includes(date) && '✓ '}{dayLabel(date)}
-              </button>)}</div>
-            </div>)}
-          </div>;
-        })}
-      </details>}
-    </>}
-  </section>;
 }
 
 type Outlet = {id:string; name:string; company:{currency:string}; drawerDenominations:number[]; notifyDrawerManager:boolean};

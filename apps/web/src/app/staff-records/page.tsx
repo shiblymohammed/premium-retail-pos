@@ -33,7 +33,7 @@ type Profile = {
   staff: DirectoryEntry & {
     userId: string; designation: string | null; hireDate: string; phone: string | null; address: string | null; isActive: boolean;
     location: { name: string; company: { currency: string; timezone: string } };
-    user: { email: string; role: string; canCancelSales: boolean; canProcessReturns: boolean; canCountStockAudits: boolean; discountLimitPercent: string; permissionOverrides?: Record<string, boolean> };
+    user: { email: string; role: string; canCancelSales: boolean; canProcessReturns: boolean; canCountStockAudits: boolean; discountLimitAmount?: string | null; discountLimitPercent: string; permissionOverrides?: Record<string, boolean> };
   };
   permissionDefinitions?: Record<string, string>;
   permissionDefaults?: { canProcessReturns: boolean; canCancelSales: boolean; canCountStockAudits: boolean; discountLimitPercent: number };
@@ -328,7 +328,7 @@ export default function StaffRecordsPage() {
         for (const [key, label] of [['canProcessReturns', 'Returns'], ['canCancelSales', 'Cancel sales'], ['canCountStockAudits', 'Count stock']] as const) {
           if (defaults[key] !== staff.user[key]) access.push(`${label} (${staff.user[key] ? 'allowed' : 'denied'})`);
         }
-        if (defaults.discountLimitPercent !== Number(staff.user.discountLimitPercent)) access.push(`Discount limit (${staff.user.discountLimitPercent}%)`);
+        if (staff.user.discountLimitAmount == null || Number(staff.user.discountLimitAmount) !== 0) access.push(`Discount limit (${staff.user.discountLimitAmount != null ? Number(staff.user.discountLimitAmount).toFixed(2) + ' per bill' : staff.user.discountLimitPercent + '%'})`);
       }
       const localTime = (at: string) => new Date(at).toLocaleString('en-IN', { timeZone: timezone });
       return <>
@@ -339,7 +339,7 @@ export default function StaffRecordsPage() {
               ['Employee code', staff.employeeCode], ['Workplace', staff.location.name], ['Role', staff.user.role.replaceAll('_', ' ')],
               ['Status', staff.isActive ? 'Active' : 'Inactive'], ['Designation', staff.designation], ['Joined', staff.hireDate.slice(0, 10)],
               ['Phone', staff.phone], ['Address', staff.address], ['Email', staff.user.email],
-              ['Discount limit', staff.user.discountLimitPercent + '%'],
+              ['Discount limit', staff.user.discountLimitAmount != null ? Number(staff.user.discountLimitAmount).toFixed(2) + ' per bill' : staff.user.discountLimitPercent + '%'],
               ['Permission overrides', access.length ? access.join(', ') : 'Using role defaults'],
             ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
           </section>

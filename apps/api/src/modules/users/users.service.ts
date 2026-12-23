@@ -30,7 +30,7 @@ function employeeProfileFields(profile: EmployeeProfileDto) {
 
 export function roleDefaults(role: Role) {
   return {
-    discountLimitPercent: role === Role.ADMIN ? 100 : role === Role.STORE_MANAGER ? 10 : role === Role.CASHIER ? 5 : 0,
+    discountLimitAmount: 0, discountLimitPercent: 0,
     canProcessReturns: role === Role.ADMIN || role === Role.STORE_MANAGER,
     canCancelSales: role === Role.ADMIN,
     canCountStockAudits: role === Role.INVENTORY,
@@ -121,12 +121,13 @@ export class UsersService {
   async getDiscountAuthority(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { role: true, discountLimitPercent: true },
+      select: { role: true, discountLimitAmount: true, discountLimitPercent: true },
     });
     if (!user) throw new NotFoundException('User not found');
     return {
       role: user.role,
       unlimited: user.role === Role.SUPER_ADMIN,
+      discountLimitAmount: user.role === Role.SUPER_ADMIN ? null : user.discountLimitAmount,
       discountLimitPercent: user.role === Role.SUPER_ADMIN ? null : user.discountLimitPercent,
     };
   }
@@ -240,9 +241,11 @@ export class UsersService {
     if (overrides && role === Role.SUPER_ADMIN) {
       throw new BadRequestException('Super Admin permissions are built in');
     }
+    if (overrides?.discountLimitAmount != null && overrides.discountLimitPercent != null) throw new BadRequestException('Choose one discount unit');
     if (overrides?.permissionOverrides !== undefined) validatePermissionOverrides(overrides.permissionOverrides);
     const defaults = roleDefaults(role);
     return {
+      discountLimitAmount: overrides?.discountLimitPercent != null ? null : overrides?.discountLimitAmount ?? 0,
       discountLimitPercent: overrides?.discountLimitPercent ?? defaults.discountLimitPercent,
       canCancelSales: overrides?.canCancelSales ?? defaults.canCancelSales,
       canProcessReturns: overrides?.canProcessReturns ?? defaults.canProcessReturns,
@@ -313,7 +316,7 @@ export class UsersService {
           id: true,
           email: true,
           role: true,
-          discountLimitPercent: true,
+          discountLimitAmount: true, discountLimitPercent: true,
           canCancelSales: true,
           canProcessReturns: true,
           canCountStockAudits: true,
@@ -382,7 +385,7 @@ export class UsersService {
             },
           },
           select: {
-            id: true, email: true, role: true, discountLimitPercent: true,
+            id: true, email: true, role: true, discountLimitAmount: true, discountLimitPercent: true,
             canCancelSales: true, canProcessReturns: true, canCountStockAudits: true,
             isActive: true, createdAt: true,
             locationScopes: { select: { locationId: true } },
@@ -428,7 +431,7 @@ export class UsersService {
         id: true,
         email: true,
         role: true,
-        discountLimitPercent: true,
+        discountLimitAmount: true, discountLimitPercent: true,
         canCancelSales: true,
         canProcessReturns: true,
         canCountStockAudits: true,
@@ -537,7 +540,7 @@ export class UsersService {
           id: true,
           email: true,
           role: true,
-          discountLimitPercent: true,
+          discountLimitAmount: true, discountLimitPercent: true,
           canCancelSales: true,
           canProcessReturns: true,
           canCountStockAudits: true,
@@ -624,11 +627,13 @@ export class UsersService {
 
   async assignDiscountLimit(
     userId: string,
-    input: { discountLimitPercent: number; reason: string },
+    input: { discountLimitPercent?: number; discountLimitAmount?: number; reason: string },
     actor: UserActor,
   ) {
     if (actor.role !== Role.SUPER_ADMIN) throw new ForbiddenException('Only a Super Admin can change discount limits');
-    const requestedLimit = new Prisma.Decimal(input.discountLimitPercent);
+    if ((input.discountLimitAmount == null) === (input.discountLimitPercent == null)) throw new BadRequestException('Choose one discount unit');
+    const amount = input.discountLimitAmount == null ? null : new Prisma.Decimal(input.discountLimitAmount);
+    const requestedLimit = new Prisma.Decimal(input.discountLimitPercent ?? 0);
     const reason = input.reason.trim();
     if (reason.length < 3) throw new BadRequestException('A reason of at least 3 characters is required');
 
@@ -645,7 +650,7 @@ export class UsersService {
         }),
         tx.user.findUnique({
           where: { id: actor.userId },
-          select: { id: true, role: true, discountLimitPercent: true, isActive: true },
+          select: { id: true, role: true, discountLimitAmount: true, discountLimitPercent: true, isActive: true },
         }),
       ]);
       if (!target) throw new NotFoundException('User not found');
@@ -657,18 +662,18 @@ export class UsersService {
       if (assigningUser.role !== Role.SUPER_ADMIN) throw new ForbiddenException('Only a Super Admin can change discount limits');
 
 
-      if (target.discountLimitPercent.equals(requestedLimit)) {
+      if (target.discountLimitPercent.equals(requestedLimit) && (amount == null ? target.discountLimitAmount == null : target.discountLimitAmount?.equals(amount))) {
         return tx.user.findUniqueOrThrow({
           where: { id: userId },
-          select: { id: true, email: true, role: true, discountLimitPercent: true, isActive: true },
+          select: { id: true, email: true, role: true, discountLimitAmount: true, discountLimitPercent: true, isActive: true },
         });
       }
 
       const previousLimit = target.discountLimitPercent;
       const updated = await tx.user.update({
         where: { id: userId },
-        data: { discountLimitPercent: requestedLimit },
-        select: { id: true, email: true, role: true, discountLimitPercent: true, isActive: true },
+        data: { discountLimitPercent: requestedLimit, discountLimitAmount: amount },
+        select: { id: true, email: true, role: true, discountLimitAmount: true, discountLimitPercent: true, isActive: true },
       });
       await tx.auditEvent.create({
         data: {
@@ -676,8 +681,8 @@ export class UsersService {
           action: 'DISCOUNT_LIMIT_ASSIGNED',
           targetEntity: 'User',
           targetId: target.id,
-          beforeValue: JSON.stringify({ discountLimitPercent: previousLimit.toString() }),
-          afterValue: JSON.stringify({ discountLimitPercent: requestedLimit.toString() }),
+          beforeValue: JSON.stringify(target.discountLimitAmount != null ? { discountLimitAmount: target.discountLimitAmount.toString() } : { discountLimitPercent: previousLimit.toString() }),
+          afterValue: JSON.stringify(amount != null ? { discountLimitAmount: amount.toString() } : { discountLimitPercent: requestedLimit.toString() }),
           reason,
         },
       });

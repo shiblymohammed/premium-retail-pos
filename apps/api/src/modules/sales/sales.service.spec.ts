@@ -72,6 +72,17 @@ describe('SalesService Phase 6 rules', () => {
     await expect(service.quoteSale({ lines:[{...line,discountAmount:2001}] }, actor)).rejects.toThrow('price');
   });
 
+  it('applies an amount cap to both percentage and fixed discounts', async () => {
+    const { tx, service } = createHarness();
+    tx.$queryRaw.mockResolvedValue([{ ...cashierRow('0')[0], discountLimitAmount: new Prisma.Decimal('5') }]);
+    tx.variant.findMany.mockResolvedValue([{ id:'v-1', product:{ sellingPrice:new Prisma.Decimal(200) } }]);
+    const line = { variantId:'v-1', quantity:1, enteredUnit:'BASE_UNIT' as any };
+    const quote = await service.quoteSale({ lines:[line], billDiscountPercent:2.5 }, actor);
+    expect(quote.netTotal.toFixed(2)).toBe('195.00');
+    await expect(service.quoteSale({lines:[line], billDiscountAmount:5.01},actor)).rejects.toThrow('amount limit');
+    await expect(service.quoteSale({lines:[{...line, discountPercent:3}]},actor)).rejects.toThrow('amount limit');
+  });
+
   it('rejects discounts above the assigned cap and rejects stacking', async () => {
     const { tx, service } = createHarness();
     tx.$queryRaw.mockResolvedValueOnce(cashierRow('5')).mockResolvedValueOnce([]);

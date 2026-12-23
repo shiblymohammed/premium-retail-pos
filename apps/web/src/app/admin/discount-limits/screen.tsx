@@ -1,6 +1,6 @@
 'use client';
 
-import { InfoHint } from '@/components/ui/info-hint';
+import { DiscountField } from '@/components/admin/discount-field';
 import { Feedback } from '@/components/ui/feedback';
 import {
   ArrowRight,
@@ -37,12 +37,14 @@ import styles from './discount.module.css';
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 
 export interface LocationRecord {
+  company?: {currency:string};
   id: string;
   name: string;
   type: string;
 }
 
 export interface UserRecord {
+  discountLimitAmount?:string|number|null;
   id: string;
   name?: string;
   email: string;
@@ -68,8 +70,8 @@ interface HistoryEntry {
   when: string;
   userId?: string;
   name: string;
-  from: number;
-  to: number;
+  from: string;
+  to: string;
   reason: string;
   by?: string;
 }
@@ -89,11 +91,6 @@ const roleLabels: Record<string, string> = {
 
 // Match the default checkout roles and honor per-person checkout overrides.
 const checkoutRoles = ['ADMIN', 'STORE_MANAGER', 'CASHIER'];
-const PRESETS = [
-  { value: 0, label: 'No discount' },
-  { value: 5, label: 'Standard' },
-  { value: 10, label: 'Senior' },
-];
 const REASON_CHIPS = ['Assigned a higher checkout limit', 'New checkout user', 'Back to standard limit', 'Quarterly policy review'];
 
 async function errorMessage(response: Response) {
@@ -108,12 +105,13 @@ async function errorMessage(response: Response) {
 // ---------- helpers ----------
 const displayName = (u: UserRecord) => u.name || u.email.split('@')[0];
 const initials = (name: string) => name.split(/[\s.]+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
-const pct = (v: number) => `${Number.isInteger(v) ? v : v.toFixed(1)}%`;
+const numberOf = (u:UserRecord) => Number(u.discountLimitAmount ?? u.discountLimitPercent);
+const display = (v:number,percent:boolean,currency?:string) => percent ? v+'%' : currency
+  ? new Intl.NumberFormat('en-US',{style:'currency',currency}).format(v) : v.toFixed(2)+' per bill';
 const tierOf = (v: number): Tier => (v === 0 ? 'none' : v <= 5 ? 'standard' : v <= 10 ? 'senior' : 'above');
-const TIER_LABEL: Record<Tier, string> = { none: 'No discount', standard: 'Standard', senior: 'Senior', above: 'Above guide' };
 const TIER_CLASS: Record<Tier, string> = { none: styles.tierNone, standard: styles.tierStandard, senior: styles.tierStandard, above: styles.tierHigh };
 const STATUS_CLASS: Record<Tier, string> = { none: styles.statusNone, standard: styles.statusStandard, senior: styles.statusSenior, above: styles.statusAbove };
-const rupeesOff = (limit: number) => `₹${Math.round(limit * 10).toLocaleString('en-IN')}`;
+
 const todayLabel = () => new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-');
 
 // ---------- icons ----------
@@ -171,32 +169,6 @@ function Drawer({ head, onClose, footer, children, label }: { head: React.ReactN
   );
 }
 
-// ---------- limit picker (presets + slider + number) ----------
-function LimitPicker({ value, onChange, max }: { value: string; onChange: (v: string) => void; max: number }) {
-  const num = Number(value);
-  const sliderMax = Math.min(max, 30);
-  return (
-    <div className={styles.section}>
-      <p className={styles.sectionLabel}>New limit</p>
-      <div className={styles.presets}>
-        {PRESETS.map((p) => (
-          <button key={p.value} type="button" disabled={p.value > max} className={`${styles.preset} ${num === p.value && value !== '' ? styles.presetOn : ''}`} onClick={() => onChange(String(p.value))}>
-            <b>{p.value}%</b>
-            <small>{p.label}</small>
-          </button>
-        ))}
-      </div>
-      <div className={styles.sliderRow}>
-        <input className={styles.slider} type="range" min={0} max={sliderMax} step={0.5} value={Number.isFinite(num) ? Math.min(num, sliderMax) : 0} onChange={(e) => onChange(e.target.value)} aria-label="Discount limit" />
-        <label className={styles.pctInput}>
-          <input type="number" min={0} max={max} step={0.5} value={value} onChange={(e) => onChange(e.target.value)} aria-label="Discount limit in percent" />
-          <em>%</em>
-        </label>
-      </div>
-      <div className={styles.scale}><span>0%</span><span>{pct(sliderMax / 2)}</span><span>{pct(sliderMax)}{max > sliderMax ? ' (type more if needed)' : ''}</span></div>
-    </div>
-  );
-}
 
 export default function DiscountLimitsAdmin() {
   // Session & authority from the authenticated API
@@ -230,7 +202,7 @@ export default function DiscountLimitsAdmin() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkStore, setBulkStore] = useState('ALL');
-  const [bulkPercent, setBulkPercent] = useState('5');
+  const [bulkInput, setBulkInput] = useState('');
   const [bulkReason, setBulkReason] = useState('Quarterly operational discount policy update');
 
   useEffect(() => {
@@ -290,7 +262,13 @@ export default function DiscountLimitsAdmin() {
   // ---------- who may change limits (same rules as the API) ----------
   const viewerRole = authority.role;
   const canManage = viewerRole === 'SUPER_ADMIN';
-  const maximumAuthority = authority.unlimited ? 100 : Number(authority.discountLimitPercent || 0);
+  const [percent,setPercent] = useState(false);
+  const maximumAuthority = percent ? 100 : 9999999999.99;
+  function currencyOf(user?:UserRecord) {
+    const codes = new Set(locations.filter(l=>!user || user.locationScopes?.some(s=>s.locationId===l.id)).map(l=>l.company?.currency));
+    return codes.size===1 ? [...codes][0] : undefined;
+  }
+  const labelOf = (u:UserRecord) => display(numberOf(u),u.discountLimitAmount == null,currencyOf(u));
 
   const locationMap = useMemo(() => new Map(locations.map((l) => [l.id, l.name])), [locations]);
   const storesOf = useCallback(
@@ -316,13 +294,9 @@ export default function DiscountLimitsAdmin() {
   const resetFilters = () => { setSearch(''); setLocationFilter('ALL'); };
 
   const kpis = useMemo(() => {
-    const limits = checkoutUsers.map((u) => Number(u.discountLimitPercent));
-    const freq = new Map<number, number>();
-    limits.forEach((v) => freq.set(v, (freq.get(v) || 0) + 1));
-    const common = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
-    const top = checkoutUsers.reduce<UserRecord | null>((best, u) => (!best || Number(u.discountLimitPercent) > Number(best.discountLimitPercent) ? u : best), null);
+
     const storeCount = new Set(checkoutUsers.flatMap((u) => (u.locationScopes || []).map((s) => s.locationId))).size;
-    return { count: checkoutUsers.length, storeCount, common, top };
+    return { count: checkoutUsers.length, storeCount };
   }, [checkoutUsers]);
 
   // ---------- saving ----------
@@ -334,23 +308,23 @@ export default function DiscountLimitsAdmin() {
         const res = await fetch(`${API_BASE}/users/${u.id}/discount-limit`, {
           method: 'PATCH',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ discountLimitPercent: value, reason: why }),
+          body: JSON.stringify({ [percent?'discountLimitPercent':'discountLimitAmount']: value, reason: why }),
         });
         if (!res.ok) return await errorMessage(res);
       } catch {
         return 'Could not reach the server. Nothing was changed.';
       }
     }
-    const from = Number(u.discountLimitPercent);
-    setUsers((prev) => prev.map((item) => (item.id === u.id ? { ...item, discountLimitPercent: value, lastReason: why, lastUpdated: todayLabel() } : item)));
-    setHistory((prev) => [{ id: `h${Date.now()}-${u.id}`, when: 'Just now', userId: u.id, name: displayName(u), from, to: value, reason: why, by: actorEmail }, ...prev]);
+    const from = labelOf(u);
+    setUsers((prev) => prev.map((item) => (item.id === u.id ? { ...item, discountLimitAmount: percent ? null : value, discountLimitPercent: percent ? value : 0, lastReason: why, lastUpdated: todayLabel() } : item)));
+    setHistory((prev) => [{ id: `h${Date.now()}-${u.id}`, when: 'Just now', userId: u.id, name: displayName(u), from, to: display(value,percent,currencyOf(u)), reason: why, by: actorEmail }, ...prev]);
     return null;
   };
 
   const viewing = checkoutUsers.find((u) => u.id === viewingId) ?? null;
   const openPerson = (u: UserRecord) => {
     setViewingId(u.id);
-    setNewLimit(String(Number(u.discountLimitPercent)));
+    setPercent(u.discountLimitAmount == null); setNewLimit(String(numberOf(u)));
     setReason('');
     setFormError('');
     setMenuFor(null);
@@ -360,9 +334,9 @@ export default function DiscountLimitsAdmin() {
   const validLimit = (raw: string) => {
     const value = Number(raw);
     if (raw === '' || !Number.isFinite(value) || value < 0 || value > maximumAuthority) {
-      return `Choose a limit between 0% and ${pct(maximumAuthority)}${authority.unlimited ? '' : ' (your own limit)'}.`;
+      return percent ? 'Enter a percentage from 0 to 100.' : 'Enter a valid non-negative amount.';
     }
-    if (Math.round(value * 100) !== value * 100) return 'Use at most two decimal places.';
+    if (Math.abs(Math.round(value*100)-value*100)>0.000001) return 'Use at most two decimal places.';
     return '';
   };
 
@@ -378,35 +352,28 @@ export default function DiscountLimitsAdmin() {
     setSaving(false);
     if (problem) return setFormError(problem);
     setViewingId(null);
-    setToast(value === 0 ? `${displayName(viewing)} can no longer give discounts.` : `${displayName(viewing)} can now give up to ${pct(value)} off a bill.`);
+    setToast(value === 0 ? `${displayName(viewing)} can no longer give discounts.` : `${displayName(viewing)} can now give up to ${display(value,percent,currencyOf(viewing))} off a bill.`);
   };
 
-  const applyQuickPreset = async (u: UserRecord, value: number, label: string) => {
-    setMenuFor(null);
-    if (value > maximumAuthority) return setError(`You can only set limits up to ${pct(maximumAuthority)}.`);
-    const problem = await saveLimit(u, value, `Fast-assigned ${value}% ${label} via directory quick action`);
-    if (problem) setError(`${displayName(u)}: ${problem}`);
-    else setToast(`Set ${pct(value)} for ${displayName(u)}.`);
-  };
 
   const copySummary = (u: UserRecord) => {
     setMenuFor(null);
     const stores = storesOf(u).join(', ') || 'No store';
-    const text = `${displayName(u)} · ${roleLabels[u.role] ?? u.role} · Discount limit ${pct(Number(u.discountLimitPercent))} per bill · ${stores}`;
+    const text = `${displayName(u)} · ${roleLabels[u.role] ?? u.role} · Discount limit ${labelOf(u)} per bill · ${stores}`;
     void navigator.clipboard?.writeText(text);
     setToast(`Copied ${displayName(u)}'s discount summary.`);
   };
 
   // ---------- set limits for checkout users ----------
   const bulkTargets = checkoutUsers.filter((u) => bulkStore === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === bulkStore));
-  const bulkValue = Number(bulkPercent);
+  const bulkValue = Number(bulkInput);
   const submitBulk = async (e: FormEvent) => {
     e.preventDefault();
-    const problemText = validLimit(bulkPercent);
+    const problemText = validLimit(bulkInput);
     if (problemText) return setFormError(problemText);
     if (bulkReason.trim().length < 3) return setFormError('Write a short reason (at least 3 characters).');
-    const toChange = bulkTargets.filter((u) => Number(u.discountLimitPercent) !== bulkValue);
-    if (toChange.length === 0) return setFormError(`These users already have ${pct(bulkValue)}.`);
+    const toChange = bulkTargets.filter((u) => numberOf(u) !== bulkValue || (u.discountLimitAmount == null) !== percent);
+    if (toChange.length === 0) return setFormError(`These users already have ${display(bulkValue,percent,currencyOf())}.`);
     setSaving(true);
     const failures: string[] = [];
     for (const u of toChange) {
@@ -416,32 +383,22 @@ export default function DiscountLimitsAdmin() {
     setSaving(false);
     setBulkOpen(false);
     const done = toChange.length - failures.length;
-    if (done) setToast(`Updated ${done} ${done === 1 ? 'user' : 'users'} to ${pct(bulkValue)}.`);
+    if (done) setToast(`Updated ${done} ${done === 1 ? 'user' : 'users'} to ${display(bulkValue,percent,currencyOf())}.`);
     if (failures.length) setError(`Not changed: ${failures.join('; ')}`);
   };
-  const openBulk = () => { setFormError(''); setBulkOpen(true); };
+  const openBulk = () => { setFormError(''); setPercent(false); setBulkInput(''); setBulkOpen(true); };
   const closeBulk = useCallback(() => setBulkOpen(false), []);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
   const storeUserCount = (id: string) => checkoutUsers.filter((u) => id === 'ALL' || (u.locationScopes || []).some((s) => s.locationId === id)).length;
 
-  const rowMenu = (u: UserRecord, v: number) => (
+  const rowMenu = (u: UserRecord) => (
     <>
       <button type="button" className={styles.iconButton} aria-label={`More options for ${displayName(u)}`} aria-expanded={menuFor === u.id} onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}>
         <Icon name="more" size={16} />
       </button>
       {menuFor === u.id && (
         <div className={styles.menu} role="menu">
-          {canManage && (
-            <>
-              <p>Quick set</p>
-              {[{ v: 5, l: 'Standard POS' }, { v: 10, l: 'Senior POS' }, { v: 0, l: 'Restricted' }].map((p) => (
-                <button key={p.v} type="button" role="menuitem" disabled={p.v > maximumAuthority || p.v === v} onClick={() => void applyQuickPreset(u, p.v, p.l)}>
-                  <span>{p.v === 0 ? 'No discount' : `${p.v}%`}</span><small>{p.v === 0 ? '0%' : p.l.replace(' POS', '')}</small>
-                </button>
-              ))}
-              <hr />
-            </>
-          )}
+          <button type="button" role="menuitem" onClick={()=>openPerson(u)}>Review limit</button>
           <button type="button" role="menuitem" onClick={() => copySummary(u)}><span>Copy summary</span><Icon name="copy" size={14} /></button>
         </div>
       )}
@@ -454,17 +411,7 @@ export default function DiscountLimitsAdmin() {
     .map((s) => ({ id: s.id, name: s.name, count: checkoutUsers.filter((u) => (u.locationScopes || []).some((x) => x.locationId === s.id)).length }))
     .filter((s) => s.count > 0)
     .sort((a, b) => b.count - a.count);
-  const TIER_COLOR: Record<Tier, string> = { none: '#c4c9d2', standard: '#5a7fb8', senior: '#3fa96b', above: '#e5a53a' };
-  const mix = (() => {
-    const map = new Map<number, number>();
-    checkoutUsers.forEach((u) => { const v = Number(u.discountLimitPercent); map.set(v, (map.get(v) || 0) + 1); });
-    return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([v, n]) => ({ v, n, color: TIER_COLOR[tierOf(v)] }));
-  })();
-  const CIRC = 2 * Math.PI * 28;
-  let donutOffset = 0;
-  const highest = Math.max(0, ...checkoutUsers.map((u) => Number(u.discountLimitPercent)));
-  const average = checkoutUsers.length ? checkoutUsers.reduce((s, u) => s + Number(u.discountLimitPercent), 0) / checkoutUsers.length : 0;
-  const meterScale = Math.max(20, highest);
+  const amountCount = checkoutUsers.filter(u=>u.discountLimitAmount != null).length;
   const recent = history.slice(0, 5);
 
   return (
@@ -481,7 +428,7 @@ export default function DiscountLimitsAdmin() {
       </header>
 
       {!canManage && (
-        <div className={styles.readOnly}><Icon name="lock" size={16} /><span>You can view limits here. Only an Admin or Super Admin can change them.</span></div>
+        <div className={styles.readOnly}><Icon name="lock" size={16} /><span>You can view limits here. Only a Super Admin can change them.</span></div>
       )}
       {error && <Feedback tone="error" onDismiss={() => setError('')} action={directoryStatus === 'error' &&
         <button type="button" className="admin-secondary" onClick={() => setRetry((value) => value + 1)}>Retry</button>}>{error}</Feedback>}
@@ -508,57 +455,14 @@ export default function DiscountLimitsAdmin() {
             </ul>
           </div>
         </div>
-
-        <div className={`${styles.statCard} ${styles.statViolet}`}>
-          <div className={styles.statMain}>
-            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="target" size={16} /></span><h3>Most common</h3></div>
-            <div>
-              <div className={styles.statValue}>{kpis.common ? pct(kpis.common[0]) : '—'}</div>
-              <div className={styles.statMeta}>{kpis.common ? <><span className={styles.deltaViolet}>{kpis.common[1]} of {kpis.count}</span> users</> : 'No checkout users'}</div>
+        {[{title:'Amount limits',count:amountCount,style:styles.statViolet},{title:'Percentage limits',count:checkoutUsers.length-amountCount,style:styles.statGreen}].map(card=>
+          <div key={card.title} className={styles.statCard+' '+card.style}>
+            <div className={styles.statMain}><div className={styles.statHead}><h3>{card.title}</h3></div>
+              <div className={styles.statValue}>{card.count}</div>
+              <div className={styles.statMeta}>Checkout users</div>
             </div>
           </div>
-          <div className={`${styles.miniChart} ${styles.donutWrap}`}>
-            <svg className={styles.donut} viewBox="0 0 72 72" aria-hidden="true">
-              <circle cx="36" cy="36" r="28" className={styles.donutTrack} />
-              {mix.map((m) => {
-                const len = (m.n / Math.max(1, checkoutUsers.length)) * CIRC;
-                const seg = <circle key={m.v} cx="36" cy="36" r="28" className={styles.donutSeg} stroke={m.color} strokeDasharray={`${Math.max(0, len - 2)} ${CIRC}`} strokeDashoffset={-donutOffset} />;
-                donutOffset += len;
-                return seg;
-              })}
-              <text x="36" y="35" textAnchor="middle" className={styles.donutValue}>{pct(Math.round(average * 10) / 10)}</text>
-              <text x="36" y="44" textAnchor="middle" className={styles.donutLabel}>average</text>
-            </svg>
-            <ul className={styles.legend}>
-              {mix.slice(0, 3).map((m) => (
-                <li key={m.v}><i style={{ background: m.color }} /><span>{pct(m.v)}</span><b>{m.n}</b></li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        <div className={`${styles.statCard} ${styles.statGreen}`}>
-          <div className={styles.statMain}>
-            <div className={styles.statHead}><span className={styles.statIcon}><Icon name="shield" size={16} /></span><div className="heading-with-info"><h3>Your authority</h3><InfoHint label="About your discount authority">Your role controls which limits you can assign to checkout users.</InfoHint></div></div>
-            <div>
-              <div className={styles.statValue}>{canManage ? (authority.unlimited ? 'No cap' : pct(maximumAuthority)) : 'View only'}</div>
-              <div className={styles.statMeta}>{canManage ? <><span className={styles.deltaGreen}>up to {pct(maximumAuthority)}</span></> : 'Ask an admin to change limits'}</div>
-            </div>
-          </div>
-          <div className={styles.miniChart}>
-            <span className={styles.miniCaption}>Limits given</span>
-            <div className={styles.meters}>
-              <div className={styles.meter}>
-                <div className={styles.meterTop}><span>Highest</span><b>{pct(highest)}</b></div>
-                <div className={styles.meterTrack}><i style={{ width: `${(highest / meterScale) * 100}%`, background: '#e5a53a' }} /></div>
-              </div>
-              <div className={styles.meter}>
-                <div className={styles.meterTop}><span>Average</span><b>{pct(Math.round(average * 10) / 10)}</b></div>
-                <div className={styles.meterTrack}><i style={{ width: `${(average / meterScale) * 100}%`, background: '#3fa96b' }} /></div>
-              </div>
-            </div>
-          </div>
-        </div>
+        )}
       </section>
 
       <div className={styles.mainGrid}>
@@ -590,7 +494,7 @@ export default function DiscountLimitsAdmin() {
               <div className={styles.boxHead}><span>User</span><span>Limit</span><span className={styles.hideNarrow}>Last change</span><span /></div>
               <ul className={styles.boxRows}>
                 {filtered.map((u) => {
-                  const v = Number(u.discountLimitPercent);
+                  const v = numberOf(u);
                   const tier = tierOf(v);
                   const stores = storesOf(u);
                   return (
@@ -603,10 +507,9 @@ export default function DiscountLimitsAdmin() {
                         </div>
                       </div>
                       <div className={styles.limitCell}>
-                        <span className={`${styles.bigPct} ${STATUS_CLASS[tier]}`}>{pct(v)}</span>
+                        <span className={`${styles.bigPct} ${STATUS_CLASS[tier]}`}>{labelOf(u)}</span>
                         <div>
-                          <b>{v > 0 ? `Up to ${rupeesOff(v)} off` : 'No discount'}</b>
-                          <small>{v > 0 ? 'on a ₹1,000 bill' : 'full price only'}</small>
+                          <small>{v ? 'Maximum per bill' : 'Full price only'}</small>
                         </div>
                       </div>
                       <div className={`${styles.lastChange} ${styles.hideNarrow}`} title={u.lastReason}>
@@ -617,7 +520,7 @@ export default function DiscountLimitsAdmin() {
                         <button type="button" className={`${styles.ghostButton} ${styles.smallButton}`} onClick={() => openPerson(u)}>
                           {canManage ? <><Icon name="edit" size={13} /> Change</> : 'View'}
                         </button>
-                        {rowMenu(u, v)}
+                        {rowMenu(u)}
                       </div>
                     </li>
                   );
@@ -637,12 +540,11 @@ export default function DiscountLimitsAdmin() {
             {recent.length ? (
               <ul className={styles.changeList}>
                 {recent.map((h) => {
-                  const up = h.to > h.from;
                   return (
                     <li key={h.id}>
-                      <span className={`${styles.changeIcon} ${up ? styles.changeUp : styles.changeDown}`}><Icon name={up ? 'up' : 'down'} size={15} /></span>
+                      <span className={styles.changeIcon}><Icon name="edit" size={15} /></span>
                       <div style={{ minWidth: 0 }}>
-                        <div className={styles.changeTop}><strong>{h.name}</strong><b>{pct(h.from)} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {pct(h.to)}</b></div>
+                        <div className={styles.changeTop}><strong>{h.name}</strong><b>{h.from} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {h.to}</b></div>
                         <span title={h.reason}>{h.reason}</span>
                         <small>{h.when}</small>
                       </div>
@@ -668,10 +570,10 @@ export default function DiscountLimitsAdmin() {
 
       {/* User limit panel */}
       {viewing && (() => {
-        const current = Number(viewing.discountLimitPercent);
+        const current = numberOf(viewing);
         const tier = tierOf(current);
         const next = Number(newLimit);
-        const changed = newLimit !== '' && Number.isFinite(next) && next !== current;
+        const changed = newLimit !== '' && Number.isFinite(next) && (next !== current || percent !== (viewing.discountLimitAmount == null));
         const personHistory = history.filter((h) => h.userId === viewing.id);
         const stores = storesOf(viewing);
         return (
@@ -692,21 +594,19 @@ export default function DiscountLimitsAdmin() {
             )}
           >
             <div className={`${styles.hero} ${TIER_CLASS[tier]}`}>
-              <div className={styles.heroValue}>{Number.isInteger(current) ? current : current.toFixed(1)}<em>%</em></div>
-              <div className={styles.heroText}>
-                <span className={styles.tierPill}><i /> {TIER_LABEL[tier]}</span>
-                {tier === 'none' ? <span>Can bill at full price but can&apos;t give any discount.</span>
-                  : <span>On a <b>₹1,000</b> bill they can take off up to <b>{rupeesOff(current)}</b>, on single items or the whole bill.</span>}
+              <div className={styles.heroValue}>{labelOf(viewing)}</div>
+              <div className={styles.heroText}><span>Current limit per bill</span>
               </div>
             </div>
 
             {canManage ? (
               <form id="limit-form" className={styles.section} onSubmit={submitPerson} style={{ gap: 20 }}>
-                <LimitPicker value={newLimit} onChange={(v) => { setNewLimit(v); setFormError(''); }} max={maximumAuthority} />
+                <DiscountField value={newLimit} percent={percent} currency={currencyOf(viewing)} disabled={saving}
+                  change={(mode,v)=>{setPercent(mode); setNewLimit(v); setFormError('');}}/>
                 {changed && (
                   <div className={styles.change}>
-                    <b>{pct(current)}</b><span className={styles.arrow}><ArrowRight size="1em" className="inline-icon" aria-hidden="true" /></span><b className={next > current ? styles.up : styles.down}>{pct(next)}</b>
-                    <small>{next > 0 ? `Up to ${rupeesOff(next)} off a ₹1,000 bill` : 'No discounts at checkout'}</small>
+                    <b>{labelOf(viewing)}</b><span className={styles.arrow}><ArrowRight size="1em" className="inline-icon" aria-hidden="true" /></span><b className={percent !== (viewing.discountLimitAmount == null) ? '' : next > current ? styles.up : styles.down}>{display(next,percent,currencyOf(viewing))}</b>
+
                   </div>
                 )}
                 <label className={styles.field}>
@@ -716,11 +616,11 @@ export default function DiscountLimitsAdmin() {
                 <div className={styles.reasonChips}>
                   {REASON_CHIPS.map((r) => <button key={r} type="button" onClick={() => setReason(r)}>{r}</button>)}
                 </div>
-                {!authority.unlimited && <div className={styles.infoBox}><Icon name="info" size={16} /><span>You can&apos;t set a limit higher than your own ({pct(maximumAuthority)}).</span></div>}
+
                 {formError && <p className={styles.error}><Icon name="alert" size={15} /> {formError}</p>}
               </form>
             ) : (
-              <div className={styles.infoBox}><Icon name="lock" size={16} /><span>Only an Admin or Super Admin can change discount limits.</span></div>
+              <div className={styles.infoBox}><Icon name="lock" size={16} /><span>Only a Super Admin can change discount limits.</span></div>
             )}
 
             <div className={styles.section}>
@@ -741,7 +641,7 @@ export default function DiscountLimitsAdmin() {
                     <li key={h.id}>
                       <span className={styles.historyIcon}><Icon name="history" size={15} /></span>
                       <div style={{ minWidth: 0 }}><strong>{h.reason}</strong><span>{h.when}{h.by ? ` · by ${h.by}` : ''}</span></div>
-                      <div className={styles.delta}><b>{pct(h.from)} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {pct(h.to)}</b></div>
+                      <div className={styles.delta}><b>{h.from} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {h.to}</b></div>
                     </li>
                   ))}
                 </ul>
@@ -776,7 +676,8 @@ export default function DiscountLimitsAdmin() {
                 ))}
               </div>
             </div>
-            <LimitPicker value={bulkPercent} onChange={(v) => { setBulkPercent(v); setFormError(''); }} max={maximumAuthority} />
+            <DiscountField value={bulkInput} percent={percent} currency={currencyOf()} disabled={saving}
+              change={(mode,v)=>{setPercent(mode); setBulkInput(v); setFormError('');}}/>
             <label className={styles.field}>
               <span>Reason <em>required, saved for each user</em></span>
               <textarea value={bulkReason} maxLength={500} onChange={(e) => { setBulkReason(e.target.value); setFormError(''); }} />
@@ -786,12 +687,12 @@ export default function DiscountLimitsAdmin() {
               {bulkTargets.length ? (
                 <div className={styles.affected}>
                   {bulkTargets.map((u) => {
-                    const from = Number(u.discountLimitPercent);
-                    const same = bulkPercent !== '' && from === bulkValue;
+                    const from = numberOf(u);
+                    const same = bulkInput !== '' && from === bulkValue && percent === (u.discountLimitAmount == null);
                     return (
                       <div key={u.id}>
                         <span>{displayName(u)} <small>· {storesOf(u)[0] || 'No store'}</small></span>
-                        <small>{same ? `Already ${pct(from)}` : <>{pct(from)} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {bulkPercent === '' ? '…' : pct(bulkValue)}</>}</small>
+                        <small>{same ? `Already ${labelOf(u)}` : <>{labelOf(u)} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {bulkInput === '' ? '…' : display(bulkValue,percent,currencyOf(u))}</>}</small>
                       </div>
                     );
                   })}
@@ -820,7 +721,7 @@ export default function DiscountLimitsAdmin() {
                 <li key={h.id}>
                   <span className={`${styles.avatar} ${styles.avCashier}`}>{initials(h.name)}</span>
                   <div style={{ minWidth: 0 }}><strong>{h.name}</strong><span title={h.reason}>{h.reason}</span></div>
-                  <div className={styles.delta}><b>{pct(h.from)} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {pct(h.to)}</b><em>{h.when}</em></div>
+                  <div className={styles.delta}><b>{h.from} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {h.to}</b><em>{h.when}</em></div>
                 </li>
               ))}
             </ul>

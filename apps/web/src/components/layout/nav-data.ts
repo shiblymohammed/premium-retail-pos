@@ -86,6 +86,12 @@ export const ALL_NAV_GROUPS: NavGroup[] = [
     title: 'Team',
     links: [
       {
+        label: 'Duty roster',
+        href: '/duty-roster',
+        icon: 'roster',
+        roles: ['STORE_MANAGER', 'CENTRAL_MANAGER', 'SUB_WAREHOUSE_MANAGER', 'STAFF', 'CASHIER', 'INVENTORY'],
+      },
+      {
         label: 'Attendance',
         href: '/attendance/manage',
         icon: 'oversight',

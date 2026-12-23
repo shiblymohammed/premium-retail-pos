@@ -44,8 +44,8 @@ export class SalesService {
         const priorInvoice = await tx.invoice.findUnique({ where: { idempotencyKey: key }, select: { id: true } });
         if (priorInvoice) throw new ConflictException('This sale was already finalized with this Idempotency-Key; use a new key for a new sale');
 
-        const cashierRows = await tx.$queryRaw<Array<{ id: string; role: Role; isActive: boolean; discountLimitPercent: Prisma.Decimal; permissionOverrides?: PermissionOverrides }>>(Prisma.sql`
-          SELECT "id", "role", "is_active" AS "isActive", "discount_limit_percent" AS "discountLimitPercent", "permission_overrides" AS "permissionOverrides"
+        const cashierRows = await tx.$queryRaw<Array<{ id: string; role: Role; isActive: boolean; discountLimitAmount: Prisma.Decimal | null; discountLimitPercent: Prisma.Decimal; permissionOverrides?: PermissionOverrides }>>(Prisma.sql`
+          SELECT "id", "role", "is_active" AS "isActive", "discount_limit_amount" AS "discountLimitAmount", "discount_limit_percent" AS "discountLimitPercent", "permission_overrides" AS "permissionOverrides"
           FROM "users" WHERE "id" = ${actor.userId} FOR SHARE
         `);
         const cashier = cashierRows[0];
@@ -102,7 +102,7 @@ export class SalesService {
         const discountTotal = lineDiscountTotal.add(billDiscountTotal).toDecimalPlaces(2);
         const maxDiscountPercent = cashier.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : new Prisma.Decimal(cashier.discountLimitPercent);
         if (grossTotal.isZero()) throw new BadRequestException('Sale total must be greater than zero');
-        this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, maxDiscountPercent);
+        this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, maxDiscountPercent, cashier.role === Role.SUPER_ADMIN ? null : cashier.discountLimitAmount, discountTotal);
         const netTotal = grossTotal.sub(discountTotal).toDecimalPlaces(2);
         if (netTotal.lte(0)) throw new BadRequestException('Sale total after discount must be greater than zero');
         const submittedPaymentAmount = new Prisma.Decimal(dto.paymentAmount).toDecimalPlaces(2);
@@ -287,8 +287,8 @@ export class SalesService {
       throw new BadRequestException('Line discounts and bill discounts cannot be combined');
     }
     return this.prisma.$transaction(async (tx) => {
-      const users = await tx.$queryRaw<Array<{ role: Role; isActive: boolean; discountLimitPercent: Prisma.Decimal; permissionOverrides?: PermissionOverrides }>>(Prisma.sql`
-        SELECT "role", "is_active" AS "isActive", "discount_limit_percent" AS "discountLimitPercent", "permission_overrides" AS "permissionOverrides"
+      const users = await tx.$queryRaw<Array<{ role: Role; isActive: boolean; discountLimitAmount: Prisma.Decimal | null; discountLimitPercent: Prisma.Decimal; permissionOverrides?: PermissionOverrides }>>(Prisma.sql`
+        SELECT "role", "is_active" AS "isActive", "discount_limit_amount" AS "discountLimitAmount", "discount_limit_percent" AS "discountLimitPercent", "permission_overrides" AS "permissionOverrides"
         FROM "users" WHERE "id" = ${actor.userId} FOR SHARE
       `);
       const user = users[0];
@@ -319,7 +319,7 @@ export class SalesService {
       const lineDiscountTotal = lines.reduce((sum, line) => sum.add(line.discount), new Prisma.Decimal(0)).toDecimalPlaces(2);
       const billDiscountTotal = this.discountValue(grossTotal.sub(lineDiscountTotal), dto.billDiscountPercent, dto.billDiscountAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       const discountTotal = lineDiscountTotal.add(billDiscountTotal).toDecimalPlaces(2);
-      this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, user.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : user.discountLimitPercent);
+      this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, user.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : user.discountLimitPercent, user.role === Role.SUPER_ADMIN ? null : user.discountLimitAmount, discountTotal);
       const netTotal = grossTotal.sub(discountTotal).toDecimalPlaces(2);
       if (netTotal.lte(0)) throw new BadRequestException('Sale total after discount must be greater than zero');
       const billDiscountShares = this.allocateBillDiscount(lines.map((line) => ({ variantId: line.variantId, netBeforeBillDiscount: line.gross.sub(line.discount) })), billDiscountTotal);
@@ -636,7 +636,11 @@ export class SalesService {
     return amount ? new Prisma.Decimal(amount) : gross.mul(percent ?? 0).div(100);
   }
 
-  private assertDiscountLimit(gross: Prisma.Decimal, lines: Array<{ requestedDiscount: Prisma.Decimal }>, billPercent: number | undefined, billAmount: number | undefined, limit: Prisma.Decimal): void {
+  private assertDiscountLimit(gross: Prisma.Decimal, lines: Array<{ requestedDiscount: Prisma.Decimal }>, billPercent: number | undefined, billAmount: number | undefined, limit: Prisma.Decimal, amount: Prisma.Decimal | null, total: Prisma.Decimal): void {
+    if (amount != null) {
+      if (total.gt(amount)) throw new ForbiddenException("Discount exceeds the assigned amount limit of " + amount.toFixed(2));
+      return;
+    }
     // Compare the requested rate before rounding each line to currency precision.
     const requested = lines.reduce((sum, line) => sum.add(line.requestedDiscount), this.discountValue(gross, billPercent, billAmount));
     if (requested.mul(100).gt(gross.mul(limit))) {
