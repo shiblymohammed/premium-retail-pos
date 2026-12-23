@@ -20,7 +20,9 @@ export function DrawerSettings({token}: {token:string}) {
   const [value, setValue] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const dirty=!!(busy || value || (store && !stores?.includes(store)));
   useEffect(() => {
+    if(dirty) return;
     const controller = new AbortController();
     getData<Outlet[]>('/pos/drawer-settings', token, controller.signal).then(result => {
       if (!controller.signal.aborted) { setStores(result); setStore(result[0]); }
@@ -42,7 +44,7 @@ export function DrawerSettings({token}: {token:string}) {
     finally { setBusy(false); }
   }
   const cents = Math.round(Number(value)*100);
-  return <details className={styles.panel}>
+  return <details className={styles.panel} data-update-blocked={dirty}>
     <summary>Cash drawer settings</summary>
     {stores?.length === 0 && <p>No active retail outlets.</p>}
     {store && <fieldset disabled={busy}>

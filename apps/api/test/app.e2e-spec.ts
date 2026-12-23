@@ -43,6 +43,7 @@ describe('API runtime (e2e)', () => {
 
   it('protects user data when no access token is supplied', async () => {
     await request(app.getHttpServer()).get('/api/v1/users').expect(401);
+    await request(app.getHttpServer()).get('/api/v1/updates/stream').expect(401);
   });
 
   it('rejects malformed login input before authentication', async () => {
@@ -129,8 +130,33 @@ describe('API runtime (e2e)', () => {
       const post = (route:string, body:unknown, user=admin) => server.post(api+route).set('Authorization', user.auth).send(body as object);
       const desk = async (user=admin) => (await server.get(api+'/desk').set('Authorization',user.auth).expect(200)).body.data.sessions;
       const start = {locationIds:[main.id,store.id],pauseMovements:true,pauseSales:false};
-      await post('/start',start,sender).expect(403);
-      await post('/start',start).expect(201);
+      await app.listen(0,'127.0.0.1');
+      const controller=new AbortController();
+      const deadline=setTimeout(()=>controller.abort(),5000);
+      try {
+        const stream=await fetch(await app.getUrl()+'/api/v1/updates/stream',{
+          headers:{Authorization:receiver.auth},signal:controller.signal,
+        });
+        expect(stream.headers.get('content-type')).toContain('text/event-stream');
+        const reader=stream.body!.getReader();
+        let updates='';
+        const until=async (event:string)=>{
+          while(!updates.includes('data: '+event)){
+            const chunk=await reader.read();
+            if(chunk.done) throw new Error('Update stream closed early');
+            updates+=Buffer.from(chunk.value).toString();
+          }
+        };
+        await until('ready');
+        await post('/start',start,sender).expect(403);
+        await post('/start',start).expect(201);
+        await until('audits');
+        expect(updates).not.toContain(store.id);
+        expect(updates.match(/data: audits/g)).toHaveLength(1);
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
+      }
       await post('/start',start).expect(409);
       expect(await db.location.findUnique({where:{id:main.id}})).toMatchObject({isAuditLocked:true,auditSalesPaused:false});
       const [wh] = await desk(sender), [shop] = await desk(receiver);

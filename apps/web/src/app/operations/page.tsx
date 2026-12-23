@@ -1,5 +1,6 @@
 'use client';
 
+import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
 import { StockAmount } from '@/components/ui/stock-amount';
 import { stockQuantity } from '@/lib/stock-quantity';
 import type { AccessOverrides } from '@/lib/permissions';
@@ -268,6 +269,7 @@ export default function OperationsPage() {
   const [openingTransfer, setOpeningTransfer] = useState(false);
   const [catalog, setCatalog] = useState<CatalogOption[]>([]);
   const [apiToken, setApiToken] = useState('');
+  useSessionRenewal(session=>setApiToken(session.accessToken));
   const [apiUserId, setApiUserId] = useState('');
   const [apiRole, setApiRole] = useState('');
   const [packing, setPacking] = useState<StockTransfer | null>(null);
@@ -387,7 +389,16 @@ export default function OperationsPage() {
     };
   };
 
-  const reloadOperations = async (token = apiToken, role = apiRole) => {
+  const requestNumber=useRef(0);
+  const editing=!!(receivingTransfer || packing || replenishing || createModalOpen || reasonAction || isSavingLines
+    || isReceivingBusy || isCreatingBusy || openingTransfer || openingRestock);
+  const editingRef=useRef(editing);
+  useEffect(()=>{editingRef.current=editing;},[editing]);
+  useLiveRefresh(['transfers','audits'],()=>{
+    void reloadOperations(getStoredSession()?.accessToken,apiRole,true).catch(()=>setApiError('Could not refresh transfers. Retry to check for changes.'));
+  },loading || editing);
+  const reloadOperations = async (token = apiToken, role = apiRole, background=false) => {
+    const number=++requestNumber.current;
     if (!token) { setLoading(false); return; }
     const headers = { Authorization: `Bearer ${token}` };
     const load = async (path: string) => {
@@ -399,7 +410,7 @@ export default function OperationsPage() {
     const [transferData, locationData, permissions] = await Promise.all([
       load('/transfers'), load('/locations?isActive=true'), load('/users/me/permissions'),
     ]);
-    setOverrides(permissions);
+
     const manager = !isReceiver(role) && role !== 'INVENTORY';
     const request = role === 'SUPER_ADMIN' || (permissions['transfers.request'] ?? (manager || role === 'INVENTORY'));
     const approve = role === 'SUPER_ADMIN' || (permissions['transfers.approve'] ?? manager);
@@ -408,6 +419,8 @@ export default function OperationsPage() {
       request || approve || (permissions['transfers.receive'] ?? role !== 'INVENTORY') ? load('/transfers/catalog').catch(() => null) : [],
       request || approve || dispatch ? load('/transfers/replenishment').catch(() => null) : [],
     ]);
+    if(number!==requestNumber.current || (background && editingRef.current)) return;
+    setOverrides(permissions);
     setCatalogUnavailable(products === null);
     setRestockUnavailable(restocks === null);
     const nextLocations: LocationOption[] = Array.isArray(locationData)

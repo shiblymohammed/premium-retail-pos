@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '@/lib/live-updates';
 import { useEffect, useState } from 'react';
 import { stockQuantity } from '@/lib/stock-quantity';
 import Link from 'next/link';
@@ -13,6 +14,8 @@ type Row = {id:string;name:string;missing:number;excess:number;transfers:number;
   differences:{sku:string;name:string;quantity:number;size:number|null;unit:string;date:string}[]};
 
 export function AuditCharts({token,detailed=false}:{token:string;detailed?:boolean}) {
+  const [revision,setRevision]=useState(0);
+  useLiveRefresh(['audits','transfers'],()=>setRevision(n=>n+1),!!detailed);
   const [rows,setRows] = useState<Row[] | null>();
   useEffect(() => {
     const controller = new AbortController();
@@ -20,7 +23,7 @@ export function AuditCharts({token,detailed=false}:{token:string;detailed?:boole
       if (!controller.signal.aborted) setRows(data);
     });
     return () => controller.abort();
-  },[token]);
+  },[token,revision]);
   const rate=(r:Row)=>r.checked?r.matched/r.checked:2;
   const ranked=[...(rows??[])].sort((a,b)=>rate(a)-rate(b));
   return <section className={styles.card}>

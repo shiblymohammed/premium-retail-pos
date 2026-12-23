@@ -1,5 +1,6 @@
 'use client';
 
+import { useLiveRefresh } from '@/lib/live-updates';
 import { StockAmount } from '@/components/ui/stock-amount';
 
 import { AdminActionMenu } from '@/components/admin/admin-action-menu';
@@ -175,6 +176,8 @@ export default function ProductsPage() {
   const productDialogRef = useRef<HTMLDialogElement>(null);
   const productNameRef = useRef<HTMLInputElement>(null);
   const productUnit = newProdBaseUnit.trim() || 'packet';
+  useLiveRefresh(['stock','audits','transfers'],()=>setReloadKey(n=>n+1),
+    !!(loading || addProductModalOpen || intakeMode || savingProduct));
   const cartonSize = Number(newProdCartonRatio);
   const validCartonSize = Number.isInteger(cartonSize) && cartonSize >= 2 && cartonSize <= 1000000;
 

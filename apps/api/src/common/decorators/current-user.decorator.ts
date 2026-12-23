@@ -20,6 +20,7 @@ export const CurrentUser = createParamDecorator(
  */
 export interface RequestUser {
   userId: string;
+  expiresAt?: number;
   email: string;
   role: string;
   locationIds: string[];

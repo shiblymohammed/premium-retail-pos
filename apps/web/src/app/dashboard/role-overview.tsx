@@ -1,5 +1,6 @@
 'use client';
 
+import { useLiveRefresh } from '@/lib/live-updates';
 import { ArrowDownToLine, ArrowLeftRight, ArrowRight, Box, ClipboardCheck, Clock3, MapPin, PackageCheck, PackageSearch, ReceiptText, ScanBarcode, Settings2, Store, Truck, TriangleAlert, UsersRound, Warehouse, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -38,6 +39,7 @@ export function ShiftOverview({ session }: { session: AuthSession }) {
   const [attendance, setAttendance] = useState<Load<Attendance>>();
   const [terminal, setTerminal] = useState<Load<Terminal>>();
   const [revision, setRevision] = useState(0);
+  useLiveRefresh(['team','drawer'],()=>setRevision(n=>n+1));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,6 +89,8 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
   const token = session.accessToken;
   const [locations, setLocations] = useState<Load<Location[]>>();
   const [scope, setScope] = useState('');
+  const [revision,setRevision]=useState(0);
+  useLiveRefresh(['stock','transfers','audits','team','drawer'],()=>setRevision(n=>n+1));
   const [desk, setDesk] = useState<Partial<Desk>>({});
 
   useEffect(() => {
@@ -100,12 +104,13 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
 
   const location = locations?.find((item) => item.name === scope) ?? locations?.find((item) => session.user.locationIds?.includes(item.id)) ?? locations?.[0];
 
+  useEffect(()=>setDesk({}),[location,token]);
   useEffect(() => {
     if (!location) return;
     const controller = new AbortController();
     const { signal } = controller;
     const id = encodeURIComponent(location.id);
-    setDesk({});
+
     function load<K extends keyof Desk>(key: K, path: string) {
       void read<NonNullable<Desk[K]>>(path, token, signal).then((value) => {
         if (!signal.aborted) setDesk((current) => ({ ...current, [key]: value }));
@@ -121,7 +126,7 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
     }
     if (central) load('replenishments', '/transfers/replenishment');
     return () => controller.abort();
-  }, [location, token, store, central]);
+  }, [location, token, store, central, revision]);
 
   const label = store ? 'Store overview' : central ? 'Central warehouse overview' : 'Sub-warehouse overview';
   const transfers = desk.transfers?.filter((row) => row.sourceLocationId === location?.id || row.destLocationId === location?.id) ?? desk.transfers;

@@ -1,15 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getStoredSession } from './auth';
 
 const API = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 export type AccessOverrides = Record<string, boolean>;
 
-export function useAccess(token?: string) {
+export function useAccess(token?: string, identity?:string) {
+  const previous=useRef<string|undefined>(undefined);
   const [overrides, setOverrides] = useState<AccessOverrides>({});
   const [loading, setLoading] = useState(true);
   useEffect(() => {
+    const renewing=!!identity && identity===previous.current;
+    previous.current=identity;
     const accessToken = token ?? getStoredSession()?.accessToken;
     if (!accessToken) {
       setOverrides({});
@@ -17,7 +20,7 @@ export function useAccess(token?: string) {
       return;
     }
     const controller = new AbortController();
-    setLoading(true);
+    if (!renewing) setLoading(true);
     async function read() {
       try {
         const response = await fetch(API + '/users/me/permissions', {
@@ -39,6 +42,6 @@ export function useAccess(token?: string) {
       controller.abort();
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [token]);
+  }, [token, identity]);
   return { overrides, loading, can: (key: string, roleDefault: boolean) => overrides[key] ?? roleDefault };
 }

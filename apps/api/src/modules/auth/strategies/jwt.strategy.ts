@@ -21,7 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * Passport calls this after JWT signature verification succeeds.
    * The returned object is attached to request.user.
    */
-  async validate(payload: JwtPayload) {
+  async validate(payload: JwtPayload & {exp?:number}) {
     const user = await this.usersService.findById(payload.sub);
     if (!user || !user.isActive) {
       throw new UnauthorizedException('User account is inactive');
@@ -33,6 +33,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const locationIds = await this.usersService.getUserLocationIds(user.id);
     return {
       userId: user.id,
+      ...(payload.exp && { expiresAt: payload.exp * 1000 }),
       email: user.email,
       role: user.role,
       locationIds,

@@ -1,4 +1,5 @@
 'use client';
+import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
 import { AuditCharts } from "./audits-summary";
 import { DrawerSettings } from './operations';
 
@@ -39,7 +40,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [mixedCurrencies, setMixedCurrencies] = useState(false);
   const [retry, setRetry] = useState(0);
+  useLiveRefresh(['stock','transfers','audits','drawer'],()=>setRetry(n=>n+1));
   const [session, setSession] = useState<AuthSession | null>(null);
+  useSessionRenewal(setSession);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const role = session?.user.role ?? '';
 
@@ -54,10 +57,7 @@ export default function DashboardPage() {
     const { signal } = controller;
     const token = session.accessToken;
     const superAdmin = session.user.role === 'SUPER_ADMIN';
-    setLoading(true);
-    setMixedCurrencies(false);
-    setSetup(null);
-    setData(emptyData);
+    // Keep the current overview and drawer editor mounted while refreshing.
 
     async function load() {
       const [companies, locations, users, products] = await Promise.all([

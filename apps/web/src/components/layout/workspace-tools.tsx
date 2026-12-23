@@ -1,5 +1,6 @@
 'use client';
 
+import { useLiveRefresh } from '@/lib/live-updates';
 import { ArrowRight, BellRing, Check, ChevronDown, CircleHelp, LockKeyhole, DoorOpen, MapPinned, RefreshCw, ScanSearch, Shield, SlidersHorizontal, UserRoundCog } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -49,6 +50,7 @@ export function WorkspaceTools({
   const [inbox, setInbox] = useState<Inbox>();
   const [inboxError, setInboxError] = useState('');
   const [inboxRefresh, refreshInbox] = useState(0);
+  useLiveRefresh(['inbox','stock','drawer','transfers','audits','team'],()=>refreshInbox(n=>n+1));
   const [marking, setMarking] = useState<string | null>(null);
   const token = session?.accessToken;
   const userId = session?.user.id;
@@ -95,12 +97,10 @@ export function WorkspaceTools({
     };
     void load();
     const interval = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000);
-    window.addEventListener('focus', load);
     window.addEventListener('pos:notification-read', load);
     return () => {
       controller.abort();
       window.clearInterval(interval);
-      window.removeEventListener('focus', load);
       window.removeEventListener('pos:notification-read', load);
     };
   }, [token, inboxRefresh]);

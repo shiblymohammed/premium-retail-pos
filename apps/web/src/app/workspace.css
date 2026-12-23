@@ -542,3 +542,10 @@ body { font-family: var(--retail-font); background: var(--retail-canvas); color:
 .drawer-history summary { cursor: pointer; font-weight: 650; }
 .drawer-history-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 8px; margin-top: 8px; padding: 10px 0; border-top: 1px solid var(--retail-edge); }
 .drawer-history-row small { display: block; }
+
+.pos-update-notice {
+  display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;
+  padding:10px 16px;margin:8px 16px;border:1px solid var(--retail-accent-line);
+  background:var(--retail-accent-soft);color:var(--retail-ink);border-radius:14px;font-size:13px;
+}
+.pos-update-notice button { display:inline-flex;align-items:center;gap:6px;min-height:34px; }

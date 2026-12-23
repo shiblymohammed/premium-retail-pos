@@ -1,3 +1,4 @@
+import { LiveUpdates, UpdatesController } from './common/live-updates';
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
@@ -49,7 +50,10 @@ import { TradeModule } from './modules/trade/trade.module';
     ReportsModule,
     TradeModule,
   ],
+  controllers: [UpdatesController],
   providers: [
+    LiveUpdates,
+    { provide: APP_INTERCEPTOR, useExisting: LiveUpdates },
     { provide: APP_INTERCEPTOR, useClass: AuditLoggingInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
   ],

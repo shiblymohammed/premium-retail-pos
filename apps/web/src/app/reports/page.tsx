@@ -1,5 +1,6 @@
 'use client';
 
+import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
 import { addCalendarDays, businessDate, businessMidnight } from '@/lib/business-date';
 import { downloadCsv, downloadPdf } from '@/lib/report-download';
 
@@ -106,6 +107,9 @@ export default function ReportsPage() {
   const [locationState, setLocationState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [locationRetry, setLocationRetry] = useState(0);
   const [reportResult, setReportResult] = useState({ key: '', error: '' });
+  useSessionRenewal(session=>setToken(session.accessToken));
+  const [liveRevision,setLiveRevision]=useState(0);
+  useLiveRefresh(['stock','transfers','audits','drawer'],()=>setLiveRevision(n=>n+1));
   const [reportRetry, setReportRetry] = useState(0);
   const [invoicePage, setInvoicePage] = useState(1);
   const [productOrder, setProductOrder] = useState<'top' | 'slow' | 'unsold'>('top');
@@ -203,7 +207,7 @@ export default function ReportsPage() {
         if (!cancelled) setNotice(error instanceof Error ? error.message : 'Could not load operational alerts.');
       });
     return () => { cancelled = true; };
-  }, [token]);
+  }, [token,liveRevision]);
 
   useEffect(() => {
     if (!showNotifications || !token || notifications) return;
@@ -323,7 +327,7 @@ export default function ReportsPage() {
       if (!controller.signal.aborted) setReportResult({ key: reportKey, error: error instanceof Error ? error.message : 'Could not load this report.' });
     });
     return () => controller.abort();
-  }, [token, locationState, scopeError, reportKey, report, locationId, from, to, invoicePage, accessLoading, canReadReport]);
+  }, [token, locationState, scopeError, reportKey, report, locationId, from, to, invoicePage, accessLoading, canReadReport, liveRevision]);
 
   async function markRead(id: string) {
     if (!notifications || !token) return;
@@ -484,7 +488,7 @@ export default function ReportsPage() {
   const groupTabs = visibleReportTabs.filter((tab) => reportGroup.keys.includes(tab.key));
 
   return (
-    <div className={`${styles.page} app-page`}>
+    <div data-update-blocked={exporting} className={`${styles.page} app-page`}>
       {/* ---------- Header ---------- */}
       <header className={styles.header}>
         <div>

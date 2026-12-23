@@ -1,5 +1,6 @@
 'use client';
 
+import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
 import { downloadPdf } from '@/lib/report-download';
 
 import { useAccess } from '@/lib/permissions';
@@ -294,6 +295,7 @@ function parsePercent(value: string) {
 
 export default function PosTerminal() {
   const [token, setToken] = useState('');
+  useSessionRenewal(session=>{if(token) setToken(session.accessToken);});
   const [opening, setOpening] = useState(true);
   const [terminalRetry, setTerminalRetry] = useState(0);
   const [terminal, setTerminal] = useState<TerminalContext | null>(null);
@@ -316,6 +318,7 @@ export default function PosTerminal() {
   const [browseProducts, setBrowseProducts] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('All categories');
   const [catalogSort, setCatalogSort] = useState<'name' | 'price-low' | 'price-high'>('name');
+  const [stockRevision,setStockRevision]=useState(0);
   const [stockBalances, setStockBalances] = useState<Record<string, StockBalance>>({});
   const [stockError, setStockError] = useState('');
   const [amountLimit, setAmountLimit] = useState<number | null>(null);
@@ -393,6 +396,11 @@ export default function PosTerminal() {
       return a.product.name.localeCompare(b.product.name) || a.variant.name.localeCompare(b.variant.name);
     }), [activeVariants, catalogSort, selectedCategory]);
 
+  const checkoutIdle=!!terminal && queueLocationChecked===terminal.location.id && !(opening || busy || cart.length || checkoutOpen || drawerOpen || returnsOpen || refundDrawerOpen
+    || receiptHistoryOpen || offlineDrawerOpen || lastReceipt || saleRetryPending || controlBusy || saleControlRetryPending
+    || syncingSales || offlineSales.length || queueLoadError || customerLookupOpen || cashTendered || systemAmount
+    || transactionReference || billDiscount || clearBasketOpen || !isOnline);
+  useLiveRefresh(['stock','transfers','audits'],()=>setStockRevision(n=>n+1),!checkoutIdle);
   const stockVariantIds = useMemo(() => [...new Set([
     ...results.flatMap((product) => product.variants.map((variant) => variant.id)),
     ...cart.map((line) => line.variantId),
@@ -714,12 +722,12 @@ export default function PosTerminal() {
     };
 
     void refreshStock();
-    const interval = window.setInterval(() => void refreshStock(), 15_000);
+    const interval = window.setInterval(() => {if(!document.hidden) void refreshStock();}, 15_000);
     return () => {
       current = false;
       window.clearInterval(interval);
     };
-  }, [stockVariantIds, terminal, token]);
+  }, [stockVariantIds, terminal, token, stockRevision]);
 
   useEffect(() => {
     let active = true;
@@ -1344,7 +1352,7 @@ export default function PosTerminal() {
   const showCatalog = browseProducts || !!query.trim();
 
   return (
-    <main className="pos-shell">
+    <main className="pos-shell" data-checkout-idle={checkoutIdle}>
       <div className={`pos-content${canCreateSale ? (showCatalog ? ' pos-with-catalog' : ' pos-basket-only') : ' pos-utility-only'}`}>
         {!canCreateSale && <header><h1>Register tools</h1><p>{terminal.location.name}</p></header>}
         <div className="pos-history-actions">

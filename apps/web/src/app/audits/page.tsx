@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ClipboardCheck, Play, RefreshCw, Scale } from 'lucide-react';
 import { getStoredSession, type AuthSession } from '@/lib/auth';
 import { StockAmount } from '@/components/ui/stock-amount';
@@ -37,6 +38,7 @@ function packets(i: Item, entry?: Entry) {
 
 export default function Audits() {
   const [auth, setAuth] = useState<AuthSession | null>(null);
+  useSessionRenewal(setAuth);
   const [drafts,setDrafts] = useState<Record<string,Record<string,Entry>>>({});
   const [desk, setDesk] = useState<Desk>();
   const [message, setMessage] = useState('');
@@ -48,9 +50,25 @@ export default function Audits() {
   const [revision,setRevision]=useState(0);
   const [site,setSite] = useState('');
   const admin = auth?.user.role === 'SUPER_ADMIN';
-  async function load(token: string) {
+  const request=useRef(0);
+  const editing=useRef(false);
+  const hasDraft=!!desk?.sessions.some(row=>row.status==='ACTIVE' && drafts[row.id]);
+  const [reviewEdited,setReviewEdited]=useState(false);
+  const blocked=busy || setup || hasDraft || reviewEdited;
+  useEffect(()=>{editing.current=blocked;},[blocked]);
+  useLiveRefresh(['audits','transfers'],()=>{
+    const token=getStoredSession()?.accessToken;
+    if(token) void load(token,true);
+  },blocked);
+  async function load(token: string,background=false) {
+    const sequence=++request.current;
     setError('');
-    try { setDesk(await getData<Desk>('/audits/desk', token)); setRevision(n=>n+1); }
+    try {
+      const next=await getData<Desk>('/audits/desk',token);
+      if(sequence!==request.current || (background && editing.current)) return;
+      setDesk(next);
+      setRevision(n=>n+1);
+    }
     catch (e) { setError((e as Error).message); }
   }
   useEffect(() => {
@@ -66,7 +84,7 @@ export default function Audits() {
       const response = await fetch(API_BASE+'/audits/'+route, { method: 'POST',
         headers: { Authorization: 'Bearer '+auth.accessToken, 'Content-Type':'application/json' }, body: JSON.stringify(body) });
       if (!response.ok) throw new Error((await response.json()).message || 'Could not save this audit.');
-      setMessage(success); setSetup(false);
+      setMessage(success); setSetup(false); setReviewEdited(false);
       await load(auth.accessToken);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); document.getElementById('audit-top')?.scrollIntoView({block:'start'}); }
@@ -127,7 +145,7 @@ export default function Audits() {
           <><div className={s.sites}>{rows.map(row => <button key={row.id} aria-pressed={row.id===current.id} onClick={() => setSelected(row.id)}>
             <strong>{row.location.name}</strong><span>{row.status==='ACTIVE' ? 'Counting' : 'In review · '+row.countItems.filter(i=>i.varianceBase).length+' differences'}</span>
           </button>)}</div>
-          <CountSheet key={current.id+current.status} row={current} admin={admin} send={send}
+          <CountSheet onReviewEdit={setReviewEdited} key={current.id+current.status} row={current} admin={admin} send={send}
             entries={drafts[current.id] || {}} save={(id,entry)=>setDrafts(prev=>({...prev,[current.id]:{...prev[current.id],[id]:entry}}))}/></>}
       </>}
     </fieldset>}
@@ -148,7 +166,7 @@ function Setup({locations,send}:{locations: Site[];send:Send}) {
   </section>;
 }
 
-function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:Send;entries:Record<string,Entry>;save:(id:string,entry:Entry)=>void}) {
+function CountSheet({row,admin,send,entries,save,onReviewEdit}:{onReviewEdit:(dirty:boolean)=>void;row:Sheet;admin:boolean;send:Send;entries:Record<string,Entry>;save:(id:string,entry:Entry)=>void}) {
   const active = row.status === 'ACTIVE';
   const [confirming,setConfirming]=useState(false);
   const differences=row.countItems.filter(i=>i.varianceBase);
@@ -161,6 +179,11 @@ function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:
   const complete = items.filter((v,index)=>v.quantity!==null && (v.quantity===row.countItems[index].expectedQtyBase || v.reason.trim())).length;
   const route='sessions/'+row.id+'/';
   const shown=row.countItems.filter(i=>(!only || i.varianceBase) && [i.variant.product.name,i.variant.sku,i.variant.name].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const reviewing=!!(reason || adjust.length || confirming || action!==(active?'recount':'approve'));
+  useEffect(()=>{
+    onReviewEdit(reviewing);
+    return ()=>onReviewEdit(false);
+  },[reviewing,onReviewEdit]);
   return <section className={s.card}>
     <div className={s.row}><div><h2>{row.location.name}</h2><p>Started {time(row)} · {active ? 'Paused activities · '+restrictions(row) : 'Submitted for review · trading open'}</p></div>
       <div className={s.actions}><input type="search" aria-label="Search products" placeholder="Search product or SKU" value={filter} onChange={e=>setFilter(e.target.value)}/>

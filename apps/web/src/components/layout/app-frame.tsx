@@ -14,6 +14,7 @@ import {
   AUTH_CHANGE_EVENT,
 } from '@/lib/auth';
 import { ALL_NAV_GROUPS, LOCATION_KEY, SHOW_STOCK_COUNTS } from './nav-data';
+import { UpdateNotice } from './update-notice';
 import { WorkspaceTools } from './workspace-tools';
 import { Sidebar } from './sidebar';
 import { ThemeControl } from './theme-control';
@@ -32,7 +33,10 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
   const [location, setLocation] = useState('All retail locations');
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
   const [session, setSession] = useState<AuthSession | null>(null);
-  const { can: canOverride, overrides, loading: loadingOverrides } = useAccess(session?.accessToken);
+  // Recheck permissions on renewal without unmounting a sale or editor for the same account.
+  const identity=session?JSON.stringify([session.user.id,session.user.role,session.user.locationIds]):undefined;
+  const previousIdentity=React.useRef<string|undefined>(undefined);
+  const { can: canOverride, overrides, loading: loadingOverrides } = useAccess(session?.accessToken,identity);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [canCountStockAudits, setCanCountStockAudits] = useState(false);
   const [auditCapabilityLoaded, setAuditCapabilityLoaded] = useState(false);
@@ -126,6 +130,8 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
   }, [pathname, router, session, sessionLoaded]);
 
   useEffect(() => {
+    const renewing=!!identity && previousIdentity.current===identity;
+    previousIdentity.current=identity;
     const token = session?.accessToken;
     if (!token) {
       setCanCountStockAudits(false);
@@ -136,8 +142,10 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
       return;
     }
     let cancelled = false;
-    setAuditCapabilityLoaded(false);
-    setSaleCapabilityLoaded(false);
+    if(!renewing){
+      setAuditCapabilityLoaded(false);
+      setSaleCapabilityLoaded(false);
+    }
     const loadAuditCapability = async () => {
       try {
         const apiBase = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
@@ -203,7 +211,7 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
     };
     void loadLocations();
     return () => { cancelled = true; };
-  }, [session?.accessToken, session?.user?.role]);
+  }, [session?.accessToken, session?.user?.role, identity]);
 
   useEffect(() => {
     const handleLocationChange = (event: Event) => {
@@ -373,6 +381,7 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
             />
           )}
         </header>
+        {session && <UpdateNotice token={session.accessToken} path={pathname} />}
         {/* Content Canvas */}
         <main className="drive-main-canvas">
           {!sessionLoaded ? (
@@ -388,7 +397,7 @@ export function AppFrameLayout({ children }: AppFrameLayoutProps) {
               Checking your access…
             </div>
           ) : isAuthorized ? (
-            children
+            <React.Fragment key={identity}>{children}</React.Fragment>
           ) : (
             <div
               style={{
