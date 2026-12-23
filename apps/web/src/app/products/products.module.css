@@ -134,7 +134,7 @@
   align-items: center;
   gap: 14px;
   min-width: 0;
-  height: 72px;
+  min-height: 72px;
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid transparent;
@@ -749,3 +749,8 @@ button.chip:hover { filter: brightness(0.95); }
 .intakeReceiptLookup { display: grid; gap: 8px; min-width: 0; }
 .intakeReceiptToggle { justify-self: start; display: inline-flex; align-items: center; gap: 7px; }
 .intakeReceiptToggle[aria-expanded='true'] svg:last-child { transform: rotate(180deg); }
+.productRow { padding-block: 11px; }
+.stockCell .withIcon, .priceCell small { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.pipelineCell > span { display: grid; gap: 2px; white-space: normal; }
+.pipelineCell { gap: 8px; }
+.gridFigures > div { min-width: 0; overflow-wrap: anywhere; }

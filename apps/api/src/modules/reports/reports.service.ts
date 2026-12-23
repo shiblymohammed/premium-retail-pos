@@ -361,7 +361,7 @@ export class ReportsService {
       where: { auditSession: { locationId: { in: scope.locationIds }, startedAt: { gte: scope.from, lt: scope.to } }, OR: [{ varianceBase: { not: 0 } }, { requiresRecount: true }] },
       include: {
         variant: { select: { sku: true, name: true, product: { select: { name: true, baseUnit: true } } } },
-        auditSession: { select: { id: true, status: true, locationId: true, startedAt: true, location: { select: { name: true } } } },
+        auditSession: { select: { id: true, resolutionReason: true, status: true, locationId: true, startedAt: true, location: { select: { name: true } } } },
       },
       orderBy: { auditSession: { startedAt: 'desc' } }, take: 5000,
     });
@@ -420,7 +420,7 @@ export class ReportsService {
       ...(approve || dispatch ? [Prisma.sql`t.source_location_id IN (${locationList})`] : []),
       ...(receive ? [Prisma.sql`t.dest_location_id IN (${locationList})`] : []),
     ];
-    const [replenishments, recounts, highCounts, receipts, completedCounts] = await Promise.all([
+    const [replenishments, recounts, highCounts, receipts] = await Promise.all([
       this.prisma.replenishmentRequest.findMany({
         where: { status: 'DRAFT', OR: replenishmentWhere },
         select: { id: true, requestNumber: true, depotAuthorizedAt: true, sourceLocation: { select: { name: true } }, destLocation: { select: { name: true, type: true } }, createdAt: true },
@@ -437,15 +437,6 @@ export class ReportsService {
         take: 200,
       }) : [],
       receiptScopes.length ? receiptDiscrepancyAlerts(this.prisma, Prisma.sql`(${Prisma.join(receiptScopes, ' OR ')})`) : [],
-      audits || counter ? this.prisma.location.findMany({
-        where: { id: { in: locations } },
-        select: {
-          id: true,
-          dailyAuditLastRunDate: true,
-          company: { select: { timezone: true } },
-          auditSessions: { where: { status: 'APPROVED' }, orderBy: { startedAt: 'desc' }, take: 1, select: { startedAt: true } },
-        },
-      }) : [],
     ]);
     const legacyTransferKeys = [...new Set(receipts.filter((row) => row.receiptId).map((row) => `transfer:${row.transferId}`))];
     const legacyReads = legacyTransferKeys.length ? await this.prisma.inAppNotification.findMany({
@@ -483,19 +474,9 @@ export class ReportsService {
       update: { title: item.title, message: item.message, href: item.href },
     })));
     const auditDue = audits || counter ? await this.prisma.inAppNotification.findMany({
-      where: {
-        userId: actor.userId, type: 'AUDIT_DUE', href: { in: locations.map((id) => `/audits?locationId=${encodeURIComponent(id)}`) },
-        NOT: completedCounts.flatMap(({ id, dailyAuditLastRunDate, auditSessions, company }) => {
-          const latest = auditSessions[0];
-          const approvedDate = latest ? new Intl.DateTimeFormat('en-CA', {
-            timeZone: company.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-          }).format(latest.startedAt) : '';
-          const completionDate = approvedDate > (dailyAuditLastRunDate ?? '') ? approvedDate : dailyAuditLastRunDate;
-          return completionDate ? [{ dedupeKey: { startsWith: `audit-due:${id}:`, lte: `audit-due:${id}:${completionDate}` } }] : [];
-        }),
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
+      where: { userId: actor.userId, type: { in: ['AUDIT_STARTED', 'AUDIT_REVIEW', 'AUDIT_TRANSFER'] },
+        OR: locations.map(id => ({ href: { startsWith: `/audits?locationId=${id}&` } })) },
+      orderBy: { createdAt: 'desc' }, take: 50,
     }) : [];
     const discrepancies = actor.role === Role.SUPER_ADMIN || actor.role === Role.STORE_MANAGER
       ? await this.prisma.inAppNotification.findMany({

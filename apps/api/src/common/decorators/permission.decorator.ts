@@ -11,7 +11,7 @@ export const PERMISSIONS = {
   'cash.reports': 'View cash settlement reports',
   'stock.view': 'View stock and stock movement reports',
   'stock.intake': 'Record opening stock',
-  'stock.auditManagement': 'Start, review and approve stock counts',
+  'stock.auditManagement': 'Enter and submit assigned stock counts',
   'products.prices': 'Change shared catalogue prices',
   'products.cost': 'See product cost',
   'transfers.request': 'Request stock transfers',

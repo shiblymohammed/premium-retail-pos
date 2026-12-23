@@ -103,16 +103,21 @@ describe('InventoryService ledger balances', () => {
     expect(tx.inventoryMovement.create).not.toHaveBeenCalled();
   });
 
-  it('rejects every stock movement while a location audit is active', async () => {
+  it.each([
+    [MovementType.SALE, true, false],
+    [MovementType.SUPPLIER_RECEIPT, false, true],
+    [MovementType.RETURN_INWARD, false, true],
+    [MovementType.TRANSFER_DISPATCH, false, true],
+  ] as const)('respects the appropriate audit pause for %s', async (type, auditSalesPaused, isAuditLocked) => {
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([{ id: 'location-id', isActive: true, isAuditLocked: true }]),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'location-id', isActive: true, isAuditLocked, auditSalesPaused }]),
       inventoryMovement: { create: jest.fn() },
     };
     const service = new InventoryService({} as any);
 
     await expect(service.recordMovement(tx as any, {
       locationId: 'location-id', variantId: 'variant-id', actorId: 'user-id',
-      type: MovementType.SUPPLIER_RECEIPT, stockState: StockState.AVAILABLE, quantityBaseUnits: 10,
+      type, stockState: StockState.AVAILABLE, quantityBaseUnits: type === MovementType.SALE ? -1 : 10,
     })).rejects.toBeInstanceOf(ConflictException);
 
     expect(tx.inventoryMovement.create).not.toHaveBeenCalled();

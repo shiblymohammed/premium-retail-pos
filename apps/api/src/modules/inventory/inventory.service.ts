@@ -218,7 +218,7 @@ export class InventoryService {
     if (!Number.isInteger(input.quantityBaseUnits) || input.quantityBaseUnits === 0 || Math.abs(input.quantityBaseUnits) > 2147483647) {
       throw new BadRequestException('Movement quantity must be a non-zero 32-bit integer in base units');
     }
-    await this.lockOperationalLocation(tx, input.locationId, input.allowAuditLocked ?? false);
+    await this.lockOperationalLocation(tx, input.locationId, input.allowAuditLocked ?? false, input.type === MovementType.SALE);
     const lockedVariants = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT v."id"
       FROM "variants" v
@@ -288,15 +288,15 @@ export class InventoryService {
     };
   }
 
-  private async lockOperationalLocation(tx: Prisma.TransactionClient, locationId: string, allowAuditLocked = false) {
-    const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean; isAuditLocked: boolean }>>(Prisma.sql`
-      SELECT "id", "is_active" AS "isActive", "is_audit_locked" AS "isAuditLocked"
+  private async lockOperationalLocation(tx: Prisma.TransactionClient, locationId: string, allowAuditLocked = false, sale = false) {
+    const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean; isAuditLocked: boolean; auditSalesPaused: boolean }>>(Prisma.sql`
+      SELECT "id", "is_active" AS "isActive", "is_audit_locked" AS "isAuditLocked", "audit_sales_paused" AS "auditSalesPaused"
       FROM "locations" WHERE "id" = ${locationId} FOR UPDATE
     `);
     const location = rows[0];
     if (!location) throw new NotFoundException('Location not found');
     if (!location.isActive) throw new ConflictException('Cannot post stock to an inactive location');
-    if (location.isAuditLocked && !allowAuditLocked) throw new ConflictException('Location is locked for a stock audit');
+    if ((sale ? location.auditSalesPaused : location.isAuditLocked) && !allowAuditLocked) throw new ConflictException('Location is locked for a stock audit');
   }
 
   private async loadActiveVariants(tx: Prisma.TransactionClient, ids: string[]) {

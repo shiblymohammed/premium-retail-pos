@@ -1,4 +1,5 @@
 'use client';
+import { AuditCharts } from "./audits-summary";
 import { DrawerSettings } from './operations';
 
 import { InfoHint } from '@/components/ui/info-hint';
@@ -141,7 +142,7 @@ export default function DashboardPage() {
       <div><h1>Operations overview</h1><p>Sales, stock and transfers across your authorized locations.</p></div>
       <Link href="/reports" className={styles.secondaryLink}>Open reports <ArrowRight size={15} aria-hidden="true" /></Link>
     </header>
-    {role === 'SUPER_ADMIN' && <DrawerSettings token={session.accessToken} />}
+    {role === 'SUPER_ADMIN' && <><DrawerSettings token={session.accessToken} /><AuditCharts token={session.accessToken} /></>}
 
     {unavailable && <div className={styles.error} role="alert"><span>Some dashboard data is unavailable. Figures from connected sections are shown below.</span><button type="button" onClick={() => setRetry((attempt) => attempt + 1)}>Retry</button></div>}
     {mixedCurrencies && <div className={styles.panelMessage}><Link href="/reports?tab=sales">Choose a location in Sales reports to view totals in its currency.</Link></div>}

@@ -52,10 +52,10 @@ export class SalesService {
         const locationId = await this.authorizeCheckout(tx, actor, cashier, dto.locationId);
         const location = await tx.location.findUnique({
           where: { id: locationId },
-          select: { id: true, name: true, type: true, companyId: true, isActive: true, isAuditLocked: true, company: { select: { requireCheckoutDrawer: true } } },
+          select: { id: true, name: true, type: true, companyId: true, isActive: true, auditSalesPaused: true, company: { select: { requireCheckoutDrawer: true } } },
         });
         if (!location?.isActive || location.type !== LocationType.RETAIL_STORE) throw new ForbiddenException('Choose an active retail store for checkout');
-        if (location.isAuditLocked) throw new ConflictException('Location is locked for a stock audit');
+        if (location.auditSalesPaused) throw new ConflictException('Location is locked for a stock audit');
         if (location.company?.requireCheckoutDrawer && !dto.cashDrawerId) {
           throw new ConflictException('Open your cash drawer before completing a sale');
         }

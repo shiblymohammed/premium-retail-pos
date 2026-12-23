@@ -96,6 +96,78 @@ describe('API runtime (e2e)', () => {
     }
   }, 30000);
 
+  (isolated ? it : it.skip)('starts a manual audit, matches two locations and posts only selected, current differences', async () => {
+    const db = new PrismaClient();
+    const server = request(app.getHttpServer());
+    const password = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 4);
+    try {
+      const company = await db.company.create({ data: { name:randomUUID(), invoicePrefix:randomUUID().slice(0,6) } });
+      const store = await db.location.create({ data: { companyId:company.id, name:randomUUID(), type:'RETAIL_STORE' } });
+      const account = async (role:Role, locationId = store.id) => {
+        const email = randomUUID()+'@example.test';
+        const user = await db.user.create({data:{email,passwordHash,role}});
+        if (role !== Role.SUPER_ADMIN) await db.userLocationScope.create({data:{userId:user.id,locationId}});
+        const login = await server.post('/api/v1/auth/login').send({ email,password }).expect(200);
+        return {id:user.id, auth:'Bearer '+login.body.data.accessToken};
+      };
+
+      const main = await db.location.create({data:{companyId:company.id, name:randomUUID(), type:'MAIN_WAREHOUSE'}});
+      const admin = await account(Role.SUPER_ADMIN);
+      const sender = await account(Role.CENTRAL_MANAGER, main.id);
+      const receiver = await account(Role.STORE_MANAGER);
+      const product = async (count: number) => {
+        const variant = await db.variant.create({data:{sku:randomUUID(), name:'Default', product:{create:{
+          name:randomUUID(), baseUnit:'packet', unitsPerCarton:10, purchasePrice:1, sellingPrice:2,
+        }}}});
+        await db.inventoryMovement.create({data:{locationId:main.id,variantId:variant.id,actorId:admin.id,type:'OPENING_STOCK',quantityBaseUnits:count}});
+        return variant.id;
+      };
+
+      const variantId = await product(10);
+      const api = '/api/v1/audits';
+      const post = (route:string, body:unknown, user=admin) => server.post(api+route).set('Authorization', user.auth).send(body as object);
+      const desk = async (user=admin) => (await server.get(api+'/desk').set('Authorization',user.auth).expect(200)).body.data.sessions;
+      const start = {locationIds:[main.id,store.id],pauseMovements:true,pauseSales:false};
+      await post('/start',start,sender).expect(403);
+      await post('/start',start).expect(201);
+      await post('/start',start).expect(409);
+      expect(await db.location.findUnique({where:{id:main.id}})).toMatchObject({isAuditLocked:true,auditSalesPaused:false});
+      const [wh] = await desk(sender), [shop] = await desk(receiver);
+      expect(await desk(receiver)).toHaveLength(1);
+      const item = (session:any) => session.countItems.find((i:any)=>i.variantId===variantId);
+      expect(item(wh).expectedQtyBase).toBe(10);
+      const body = (session:any,reason='misplaced') => ({items:session.countItems.map((i:any)=>({id:i.id,quantity:i.variantId===variantId?5:i.expectedQtyBase,reason}))});
+      const submit = (session:any) => '/sessions/'+session.id+'/submit';
+      const review = (session:any) => '/sessions/'+session.id+'/review';
+      await post(submit(wh),body(wh),receiver).expect(403);
+      await post(submit(wh),body(wh,' '),sender).expect(400);
+      await post(submit(wh),body(wh),sender).expect(201);
+      await post(submit(shop),body(shop),receiver).expect(201);
+      expect(await db.inventoryMovement.count({where:{variantId}})).toBe(1);
+      expect(await db.inAppNotification.count({where:{userId:admin.id,type:'AUDIT_REVIEW'}})).toBe(2);
+      await post('/suggest',{excessId:item(shop).id,missingId:item(wh).id}).expect(201);
+      expect(await db.inAppNotification.count({where:{userId:receiver.id,type:'AUDIT_TRANSFER'}})).toBe(1);
+      const feed = async (auth:string) => (await server.get('/api/v1/reports/notifications').set('Authorization',auth).expect(200)).body.data.items;
+      expect(await feed(admin.auth)).toEqual(expect.arrayContaining([expect.objectContaining({type:'AUDIT_REVIEW'})]));
+      expect(await feed(receiver.auth)).toEqual(expect.arrayContaining([expect.objectContaining({type:'AUDIT_TRANSFER'})]));
+      const summary = await server.get(api+'/summary').set('Authorization',admin.auth).expect(200);
+      expect(summary.body.data).toEqual(expect.arrayContaining([expect.objectContaining({id:main.id,missing:1}),expect.objectContaining({id:store.id,excess:1})]));
+      const approve={action:'approve',reason:'checked',version:'SUBMITTED',adjustIds:[item(wh).id]};
+      await post(review(wh),approve,sender).expect(403);
+      await post(review(wh),approve).expect(201);
+      await post(review(wh),approve).expect(409);
+      expect(await db.inventoryMovement.findFirst({where:{variantId,referenceId:wh.id}})).toMatchObject({quantityBaseUnits:-5});
+      await db.inventoryMovement.create({data:{locationId:store.id,variantId,actorId:admin.id,type:'OPENING_STOCK',quantityBaseUnits:2}});
+      await post(review(shop),{...approve,adjustIds:[item(shop).id]}).expect(409);
+      await post(review(shop),{...approve,action:'recount',adjustIds:[]}).expect(201);
+      const [fresh]=await desk(receiver);
+      expect(item(fresh).expectedQtyBase).toBe(2);
+      await post(review(fresh),{...approve,version:'ACTIVE',action:'abort',adjustIds:[]}).expect(201);
+      expect(await db.location.findUnique({where:{id:store.id}})).toMatchObject({isAuditLocked:false,auditSalesPaused:false});
+    } finally { await db.$disconnect(); }
+  });
+
   (isolated ? it : it.skip)('closes short shipments and reconciles mixed deliveries exactly once', async () => {
     const db = new PrismaClient();
     const server = request(app.getHttpServer());

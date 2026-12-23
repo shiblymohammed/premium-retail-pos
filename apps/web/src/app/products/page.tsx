@@ -1,6 +1,7 @@
 'use client';
 
-import { stockQuantity } from '@/lib/stock-quantity';
+import { StockAmount } from '@/components/ui/stock-amount';
+
 import { AdminActionMenu } from '@/components/admin/admin-action-menu';
 import { useAccess } from '@/lib/permissions';
 import { downloadCsv } from '@/lib/report-download';
@@ -778,13 +779,14 @@ export default function ProductsPage() {
                     </div>
 
                     <div className={styles.stockCell}>
-                      <span className={styles.withIcon}><Icon name="package" size={14} /><b className={isNegative ? styles.negative : ''}>{stockQuantity(product.totalUnits, product.baseUnit, product.unitsPerCarton)}</b></span>
+                      <span className={styles.withIcon}><Icon name="package" size={14} /><b className={isNegative ? styles.negative : ''}><StockAmount value={product.totalUnits} unit={product.baseUnit} size={product.unitsPerCarton} /></b></span>
                       {isNegative && <small>Deficit · reconcile ledger</small>}
                     </div>
 
                     <div className={styles.pipelineCell}>
-                      <span className={product.inTransit > 0 ? styles.transitText : styles.mutedText}><Icon name="truck" size={13} /> {stockQuantity(product.inTransit, product.baseUnit, product.unitsPerCarton)} in transit</span>
-                      <small>{stockQuantity(product.reserved, product.baseUnit, product.unitsPerCarton)} reserved{product.quarantined ? ` · ${stockQuantity(product.quarantined, product.baseUnit, product.unitsPerCarton)} held` : ''}</small>
+                      <StockAmount label="In transit" value={product.inTransit} unit={product.baseUnit} size={product.unitsPerCarton} />
+                      {product.reserved > 0 && <StockAmount label="Reserved" value={product.reserved} unit={product.baseUnit} size={product.unitsPerCarton} />}
+                      {!!product.quarantined && <StockAmount label="Held" value={product.quarantined} unit={product.baseUnit} size={product.unitsPerCarton} />}
                     </div>
 
                     <div className={styles.priceCell}>
@@ -830,8 +832,8 @@ export default function ProductsPage() {
                       <small>{product.variant}</small>
                     </div>
                     <div className={styles.gridFigures}>
-                      <div><small>On hand</small><b className={isNegative ? styles.negative : ''}>{stockQuantity(product.totalUnits, product.baseUnit, product.unitsPerCarton)}</b></div>
-                      <div><small>In transit</small><b className={product.inTransit ? styles.transitText : ''}>{stockQuantity(product.inTransit, product.baseUnit, product.unitsPerCarton)}</b></div>
+                      <div><small>On hand</small><b className={isNegative ? styles.negative : ''}><StockAmount value={product.totalUnits} unit={product.baseUnit} size={product.unitsPerCarton} /></b></div>
+                      <div><small>In transit</small><b className={product.inTransit ? styles.transitText : ''}><StockAmount value={product.inTransit} unit={product.baseUnit} size={product.unitsPerCarton} /></b></div>
                       <div><small>Price</small><b>{formatPrice(product.price)}</b>{canSeeCost && product.purchasePrice !== undefined && <small>{product.acquisitionCost ? `Acquisition cost ${new Intl.NumberFormat('en-IN', { style: 'currency', currency: product.acquisitionCost.currency }).format(Number(product.acquisitionCost.unitCost))} · PO ${product.acquisitionCost.orderNumber}` : product.purchasePrice ? `Catalog cost ${formatPrice(product.purchasePrice)}` : 'Catalog cost unset'}</small>}</div>
                     </div>
                     <div className={styles.gridHealth}><Gauge product={product} /></div>

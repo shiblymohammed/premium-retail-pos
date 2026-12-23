@@ -82,12 +82,12 @@ export function toReportTable(report: keyof typeof EXTRA_REPORTS, raw: unknown, 
       };
     }
     case 'auditVariances':
-      return table('Stock audit variances', ['Audit', 'Location', 'Status', 'Product', 'SKU', 'Expected', 'First count', 'Recounted', 'Approved', 'Variance', 'Recount status'],
+      return table('Stock audit variances', ['Audit', 'Location', 'Status', 'Product', 'SKU', 'Expected', 'First count', 'Recounted', 'Approved', 'Variance', 'Count reason', 'Review reason'],
         list.map((item) => [
           at(item, 'auditSession', 'id'), at(item, 'auditSession', 'location', 'name'), at(item, 'auditSession', 'status'),
           at(item, 'variant', 'product', 'name'), at(item, 'variant', 'sku'), cell(item.expectedQtyBase),
           cell(item.countedQtyBase), cell(item.recountQtyBase), cell(item.approvedQtyBase), cell(item.varianceBase),
-          item.recountedAt || item.recountQtyBase != null ? 'Completed' : item.requiresRecount ? 'Required' : 'No recount',
+          cell(item.notes), at(item, 'auditSession', 'resolutionReason'),
         ]));
     case 'priceChanges':
       return table('Price change history', ['Date', 'Product', 'Field', 'Old value', 'New value', 'Reason', 'Changed by'],

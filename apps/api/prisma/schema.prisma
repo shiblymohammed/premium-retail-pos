@@ -252,6 +252,7 @@ model Location {
   parentId              String?      @map("parent_id")
   managerId             String?      @map("manager_id")
   isActive              Boolean      @default(true) @map("is_active")
+  auditSalesPaused Boolean @default(false) @map("audit_sales_paused")
   isAuditLocked         Boolean      @default(false) @map("is_audit_locked") // ADR-010: Freeze during audit
   dailyAuditEnabled     Boolean      @default(true) @map("daily_audit_enabled")
   dailyAuditTime        String       @default("19:00") @map("daily_audit_time") @db.VarChar(5)
@@ -811,6 +812,10 @@ model CartDeletionLog {
 /// Weekly physical stock audit session per location
 /// ADR-010: Location is frozen during active audit
 model AuditSession {
+  roundId String? @map("round_id")
+  pauseSales Boolean @default(true) @map("pause_sales")
+  pauseMovements Boolean @default(true) @map("pause_movements")
+  @@index([roundId])
   id                String             @id @default(uuid())
   locationId        String             @map("location_id")
   status            AuditSessionStatus @default(ACTIVE)
@@ -834,6 +839,9 @@ model AuditSession {
 /// Individual count entry within an audit session
 /// Invariant 7: Counts do not alter stock until approved
 model AuditCountItem {
+  cartonSize Int? @map("carton_size")
+  unitLabel String? @map("unit_label")
+  movementCount Int? @map("movement_count")
   id                      String    @id @default(uuid())
   auditSessionId          String    @map("audit_session_id")
   variantId               String    @map("variant_id")

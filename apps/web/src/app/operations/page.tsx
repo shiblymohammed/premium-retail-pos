@@ -1,5 +1,6 @@
 'use client';
 
+import { StockAmount } from '@/components/ui/stock-amount';
 import { stockQuantity } from '@/lib/stock-quantity';
 import type { AccessOverrides } from '@/lib/permissions';
 import { ReasonDialog, type ReasonAction } from '@/components/admin/reason-dialog';
@@ -1114,13 +1115,12 @@ export default function OperationsPage() {
                   </span>
 
                   <span className={`${styles.items} ${styles.right}`}>
-                    <strong>{t.items.length === 1
-                      ? stockQuantity(t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton)
-                      : `${t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits} units`} {t.status === 'RECEIVED' ? 'received good' : 'in transit'}</strong>
-                    {waitingUnits > 0 && <small>{t.items.length === 1 ? stockQuantity(waitingUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton) : `${waitingUnits} units`} {awaitingPacking ? 'to pack' : 'to approve'}</small>}
-                    <small>{t.items.length === 1
-                      ? stockQuantity(t.items[0].requestedQtyBase, t.items[0].baseUnit, t.items[0].unitsPerCarton) + ' requested'
-                      : `${t.items.length} products · view quantities`}</small>
+                    {t.items.length === 1 ? <>
+                      <StockAmount value={t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits || waitingUnits || t.items[0].requestedQtyBase}
+                        unit={t.items[0].baseUnit} size={t.items[0].unitsPerCarton} />
+                      {t.items[0].requestedQtyBase !== t.items[0].dispatchedQtyBase && t.dispatchedAt &&
+                        <small>Requested {stockQuantity(t.items[0].requestedQtyBase, t.items[0].baseUnit, t.items[0].unitsPerCarton)}</small>}
+                    </> : <><strong>{t.items.length} products</strong><small>{t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits || waitingUnits} units</small></>}
                   </span>
 
                   <span><span className={`${styles.status} ${styles[issues ? 'issue' : meta.tone]}`}><i />{issues ? `${meta.label} · issues` : meta.label}</span>{nextSteps.map((step) => <small className={styles.nextStep} key={step}>{step}</small>)}</span>

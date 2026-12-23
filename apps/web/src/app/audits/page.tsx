@@ -1,842 +1,182 @@
 'use client';
 
-import { ReasonDialog, type ReasonAction } from '@/components/admin/reason-dialog';
-import { ConfirmAction } from '@/components/ui/confirm-action';
-import { Feedback } from '@/components/ui/feedback';
-import {
-  Check,
-  ChevronDown,
-  Circle,
-  ClipboardList,
-  Clock,
-  Eye,
-  EyeOff,
-  FileText,
-  Lock,
-  LockOpen,
-  MapPin,
-  Minus,
-  Package,
-  Pencil,
-  Play,
-  Plus,
-  RotateCcw,
-  Settings,
-  ShieldCheck,
-  TriangleAlert,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
-import { AUTH_CHANGE_EVENT, getStoredSession } from '@/lib/auth';
-import { PillDropdown } from '@/components/ui/pill-dropdown';
-import styles from './audits.module.css';
+import { useEffect, useState } from 'react';
+import { ArrowRight, ClipboardCheck, Play, RefreshCw, Scale } from 'lucide-react';
+import { getStoredSession, type AuthSession } from '@/lib/auth';
+import { StockAmount } from '@/components/ui/stock-amount';
+import { stockQuantity } from '@/lib/stock-quantity';
+import { API_BASE, getData } from '../dashboard/data';
+import s from './audits.module.css';
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
-
-type Location = { id: string; name: string; type: string };
-
-type AuditItem = {
-  id: string;
-  expectedQtyBase?: number;
-  countedQtyBase: number | null;
-  recountQtyBase: number | null;
-  requiresRecount: boolean;
-  countedAt?: string | null;
-  recountedAt?: string | null;
-  recountRequestReason?: string | null;
-  recountComparison?: { expected: number; counted: number };
-  countedBy?: { id: string; email: string } | null;
-  recountedBy?: { id: string; email: string } | null;
-  varianceBase: number | null;
-  variancePercent: string | number | null;
-  approvedQtyBase?: number | null;
-  highCountAlert: boolean;
-  variant: {
-    id: string;
-    sku: string;
-    name: string;
-    product: { name: string; baseUnit: string; unitsPerCarton?: number | null };
-  };
+type Site = { id: string; name: string; companyId: string };
+type Item = {
+  id: string; variantId: string; expectedQtyBase: number; countedQtyBase: number | null;
+  varianceBase: number | null; notes: string | null; adjustmentApproved: boolean;
+  cartonSize: number | null; unitLabel: string | null;
+  variant: { sku: string; name: string; product: { name: string; baseUnit: string } };
 };
-
-type Session = {
-  id: string;
-  locationId: string;
-  status: 'ACTIVE' | 'SUBMITTED' | 'APPROVED' | 'CLOSED' | 'ABORTED';
-  startedAt: string;
-  completedAt: string | null;
-  resolutionReason?: string | null;
-  approvedByUserId?: string | null;
-  approvedBy?: { id: string; email: string } | null;
-  countItems: AuditItem[];
+type Sheet = {
+  id: string; roundId: string | null; location: Site; countItems: Item[]; startedAt: string;
+  status: string; pauseSales: boolean; pauseMovements: boolean; resolutionReason?: string;
 };
-
-type SessionRow = {
-  id: string;
-  status: string;
-  startedAt: string;
-  completedAt: string | null;
-  _count: { countItems: number };
-};
-
-type Capabilities = { canCount: boolean; canCountWarehouse?: boolean; canManage: boolean; canChangeThresholds: boolean };
-
-type Threshold = {
-  scopeKey: string;
-  categoryId: string | null;
-  recountMeasure?: string;
-  recountVariancePercent: string | number;
-  recountVarianceUnits: number;
-  highCountAlertQty: number | null;
-  category: { id: string; name: string } | null;
-};
-
-type Schedule = {
-  locationId: string;
-  enabled: boolean;
-  startTime: string | null;
-  timezone: string;
-  lastRunDate: string | null;
-  locationType: string;
-  earliestStartTime: string | null;
-  canStartNow: boolean;
-};
-
-type GlobalScheduleResult = {
-  storeStartTime: string;
-  warehouseStartTime: string;
-  storesUpdated: number;
-  warehousesUpdated: number;
-};
-
-async function auditApi<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-    cache: 'no-store',
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = Array.isArray(payload.message) ? payload.message.join(', ') : payload.message;
-    throw new Error(message || `Audit request failed (${response.status})`);
-  }
-  return payload.data as T;
+type Desk = { locations: Site[]; sessions: Sheet[]; history: Sheet[] };
+type Entry = { value: string; cartons: boolean; reason: string };
+type Send = (route: string, body: object, success: string) => Promise<void>;
+const unit = (i: Item) => i.unitLabel || i.variant.product.baseUnit;
+const qty = (i: Item, value: number) => stockQuantity(value, unit(i), i.cartonSize);
+const amount = (i: Item, value: number) => <StockAmount value={value} unit={unit(i)} size={i.cartonSize} />;
+const restrictions = (row: Sheet) => [row.pauseSales && 'Sales', row.pauseMovements && 'Other stock movements'].filter(Boolean).join(' and ') || 'None';
+const time = (row: Sheet) => new Date(row.startedAt).toLocaleString();
+function packets(i: Item, entry?: Entry) {
+  if (!entry?.value.trim()) return null;
+  const n = Number(entry.value) * (entry.cartons ? i.cartonSize || 1 : 1);
+  return n >= 0 && n <= 2147483647 && Math.abs(n - Math.round(n)) < 1e-8 ? Math.round(n) : null;
 }
 
-const ICON_COMPONENTS: Partial<Record<string, LucideIcon>> = {
-  lock: Lock,
-  unlock: LockOpen,
-  eye: Eye,
-  eyeOff: EyeOff,
-  check: Check,
-  alert: TriangleAlert,
-  clock: Clock,
-  mapPin: MapPin,
-  rotateCcw: RotateCcw,
-  shield: ShieldCheck,
-  fileText: FileText,
-  x: X,
-  clipboard: ClipboardList,
-  edit: Pencil,
-  play: Play,
-  box: Package,
-  settings: Settings,
-  chevron: ChevronDown,
-};
-
-function Icon({ name, size = 18 }: { name: string; size?: number }) {
-  const Glyph = ICON_COMPONENTS[name] ?? Circle;
-  return <Glyph size={size} strokeWidth={2} aria-hidden="true" />;
-}
-
-export default function AuditsPage() {
-  const [token, setToken] = useState('');
-  const [capabilities, setCapabilities] = useState<Capabilities>({ canCount: false, canManage: false, canChangeThresholds: false });
-  const [locations, setLocations] = useState<Location[]>([]);
-  const [locationId, setLocationId] = useState('');
-  const [sessions, setSessions] = useState<SessionRow[]>([]);
-  const [session, setSession] = useState<Session | null>(null);
-  const [thresholds, setThresholds] = useState<Threshold[]>([]);
-  const [policyScope, setPolicyScope] = useState('default');
-  const [recountMeasure, setRecountMeasure] = useState('either');
-  const [percent, setPercent] = useState('2.0');
-  const [units, setUnits] = useState('5');
-  const [highCount, setHighCount] = useState('');
-  const [thresholdReason, setThresholdReason] = useState('');
-  const [scheduleTime, setScheduleTime] = useState('19:00');
-  const [globalStoreTime, setGlobalStoreTime] = useState('19:00');
-  const [globalWarehouseTime, setGlobalWarehouseTime] = useState('19:00');
-  const [globalScheduleReason, setGlobalScheduleReason] = useState('');
-  const [schedule, setSchedule] = useState<Schedule | null>(null);
-  const [counts, setCounts] = useState<Record<string, string>>({});
-  const [approvalReason, setApprovalReason] = useState('');
+export default function Audits() {
+  const [auth, setAuth] = useState<AuthSession | null>(null);
+  const [drafts,setDrafts] = useState<Record<string,Record<string,Entry>>>({});
+  const [desk, setDesk] = useState<Desk>();
+  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [recountPrompt, setRecountPrompt] = useState<{ id: string; name: string; unit: string; expected: number; counted: number } | null>(null);
-  const [reasonAction, setReasonAction] = useState<ReasonAction | null>(null);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const selectedLocation = locations.find((l) => l.id === locationId) || locations[0];
-  const canEnterCounts = capabilities.canCount || (selectedLocation?.type !== 'RETAIL_STORE' && capabilities.canCountWarehouse);
-  const isLocationFrozen = session?.status === 'ACTIVE' || session?.status === 'SUBMITTED';
-  const locationName = selectedLocation?.name ?? 'your assigned location';
-
+  const [setup, setSetup] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [history, setHistory] = useState(false);
+  const admin = auth?.user.role === 'SUPER_ADMIN';
+  async function load(token: string) {
+    setError('');
+    try { setDesk(await getData<Desk>('/audits/desk', token)); }
+    catch (e) { setError((e as Error).message); }
+  }
   useEffect(() => {
-    let requestVersion = 0;
-    const loadAuditAccess = async () => {
-      const version = ++requestVersion;
-      const accessToken = getStoredSession()?.accessToken ?? '';
-      setToken(accessToken);
-      setLocations([]);
-      setLocationId('');
-      setSession(null);
-      setSessions([]);
-      setSchedule(null);
-      setThresholds([]);
-      setCapabilities({ canCount: false, canManage: false, canChangeThresholds: false });
-      setLoading(Boolean(accessToken));
-      setError(accessToken ? '' : 'Sign in with an authorized account to access stock audits.');
-      if (!accessToken) return;
-      try {
-        const [caps, locationRows] = await Promise.all([
-          auditApi<Capabilities>('/audits/capabilities', accessToken),
-          auditApi<Location[]>('/locations?isActive=true', accessToken),
-        ]);
-        if (version !== requestVersion) return;
-        setCapabilities(caps);
-        setLocations(locationRows);
-        const storedName = window.localStorage.getItem('premium-retail-location-scope');
-        const requestedId = new URLSearchParams(window.location.search).get('locationId');
-        const selected = locationRows.find((loc) => loc.id === requestedId)
-          ?? locationRows.find((loc) => loc.name === storedName)
-          ?? locationRows[0];
-        if (!selected) throw new Error('No active locations are assigned to this account. Ask an administrator to assign a location.');
-        setLocationId(selected.id);
-        window.localStorage.setItem('premium-retail-location-scope', selected.name);
-        window.dispatchEvent(new CustomEvent('premium-retail-location-change', { detail: selected.name }));
-      } catch (caught) {
-        if (version === requestVersion) setError(caught instanceof Error ? caught.message : 'Could not load audit access.');
-      } finally {
-        if (version === requestVersion) setLoading(false);
-      }
-    };
-    void loadAuditAccess();
-    const handleAuthChange = () => void loadAuditAccess();
-    window.addEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
-    return () => {
-      requestVersion += 1;
-      window.removeEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
-    };
+    const user = getStoredSession();
+    setAuth(user);
+    setSelected(new URLSearchParams(window.location.search).get('sessionId') || '');
+    if (user) void load(user.accessToken);
   }, []);
-
-  useEffect(() => {
-    if (!token || !locationId) return;
-    let cancelled = false;
-    setLoading(true);
-    void (async () => {
-      try {
-        const rows = await auditApi<SessionRow[]>(`/audits/locations/${encodeURIComponent(locationId)}/sessions`, token);
-        if (cancelled) return;
-        setSessions(rows);
-        const resumable = rows.find((row) => row.status === 'ACTIVE' || row.status === 'SUBMITTED');
-        const current = resumable ? await auditApi<Session>(`/audits/sessions/${encodeURIComponent(resumable.id)}`, token) : null;
-        if (cancelled) return;
-        setSession(current);
-        setCounts({});
-        const [scheduleResult, thresholdRows] = await Promise.all([
-          auditApi<Schedule>(`/audits/locations/${encodeURIComponent(locationId)}/schedule`, token),
-          capabilities.canManage ? auditApi<Threshold[]>('/audits/thresholds', token) : Promise.resolve<Threshold[]>([]),
-        ]);
-        if (cancelled) return;
-        setSchedule(scheduleResult);
-        setScheduleTime(scheduleResult.startTime ?? '19:00');
-        setThresholds(thresholdRows);
-        const global = thresholdRows.find((row) => row.scopeKey === 'default');
-        if (global) {
-          setRecountMeasure(global.recountMeasure ?? 'either');
-          setPercent(String(global.recountVariancePercent));
-          setUnits(String(global.recountVarianceUnits));
-          setHighCount(global.highCountAlertQty === null ? '' : String(global.highCountAlertQty));
-        }
-      } catch (caught) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : 'Could not load this location’s audits.');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [token, locationId, capabilities.canManage]);
-
-  useEffect(() => {
-    const syncLocation = (event: Event) => {
-      const name = (event as CustomEvent<string>).detail;
-      const found = locations.find((location) => location.name === name);
-      if (found && !isLocationFrozen) {
-        setLocationId(found.id);
-        setError('');
-      } else if (isLocationFrozen && selectedLocation && name !== selectedLocation.name) {
-        window.localStorage.setItem('premium-retail-location-scope', selectedLocation.name);
-        window.dispatchEvent(new CustomEvent('premium-retail-location-change', { detail: selectedLocation.name }));
-      }
-    };
-    window.addEventListener('premium-retail-location-change', syncLocation);
-    return () => window.removeEventListener('premium-retail-location-change', syncLocation);
-  }, [locations, isLocationFrozen, selectedLocation]);
-
-  async function refreshLocationData() {
-    if (!token || !locationId) return;
-    const rows = await auditApi<SessionRow[]>(`/audits/locations/${encodeURIComponent(locationId)}/sessions`, token);
-    setSessions(rows);
-    const resumable = rows.find((row) => row.status === 'ACTIVE' || row.status === 'SUBMITTED');
-    setSession(resumable ? await auditApi<Session>(`/audits/sessions/${encodeURIComponent(resumable.id)}`, token) : null);
-  }
-
-  async function handleStartAudit() {
-    if (!selectedLocation || !token) return;
-    setBusy(true);
-    setError('');
+  const send: Send = async (route, body, success) => {
+    if (!auth || busy) return;
+    setBusy(true); setError(''); setMessage('');
     try {
-      await auditApi<Session>(`/audits/locations/${encodeURIComponent(locationId)}/sessions`, token, { method: 'POST' });
-      await refreshLocationData();
-      setNotice(`Stock count started at ${locationName}. Sales and transfers are paused until review is complete.`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not start the stock audit.');
-    } finally { setBusy(false); }
-  }
+      const response = await fetch(API_BASE+'/audits/'+route, { method: 'POST',
+        headers: { Authorization: 'Bearer '+auth.accessToken, 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error((await response.json()).message || 'Could not save this audit.');
+      setMessage(success); setSetup(false);
+      await load(auth.accessToken);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); document.getElementById('audit-top')?.scrollIntoView({block:'start'}); }
+  };
+  const rows = desk?.sessions || [];
+  const current = rows.find(row => row.id === selected) || rows[0];
+  const available = desk?.locations.filter(l => !rows.some(row => row.location.id === l.id)) || [];
+  const pending = rows.filter(r => r.status === 'SUBMITTED');
+  const differences = pending.flatMap(row => row.countItems.filter(i => i.varianceBase).map(item => ({row,item})));
+  const pairs = differences.filter(d => d.item.varianceBase! > 0).flatMap(a =>
+    differences.filter(b => a.row.roundId && a.row.roundId === b.row.roundId && a.row.location.companyId === b.row.location.companyId &&
+      a.item.variantId === b.item.variantId && a.item.varianceBase === -b.item.varianceBase!).map(b => ({a,b})));
+  return <main className={s.page} id="audit-top">
+    <header className={s.row}><div><h1>Stock counts</h1><p>{admin ? 'Start an audit and review each location before changing stock.' : 'Compare available stock with the products physically on hand.'}</p></div>
+      <div className={s.actions}><button disabled={busy} onClick={() => auth && load(auth.accessToken)}><RefreshCw size={15}/> Refresh</button>
+      {admin && <button className={s.primary} disabled={busy || !available.length} onClick={() => { setSetup(!setup); setHistory(false); }}><Play size={15}/>{setup ? 'Cancel setup' : 'Start audit'}</button>}</div>
+    </header>
+    {error && <div role="alert" className={s.error}>{error}</div>}
+    {message && <div role="status" className={s.success}>{message}</div>}
+    {!desk && !error && <p>Loading counts…</p>}
+    {desk && <fieldset className={s.work} disabled={busy}>
+      {admin && setup && <Setup locations={available} send={send}/>}
+      <div className={s.tabs}><button aria-pressed={!history} onClick={() => setHistory(false)}>Current · {rows.length}</button>
+        <button aria-pressed={history} onClick={() => setHistory(true)}>History</button></div>
+      {history ? <section className={s.card}><h2>Recent decisions</h2>
+        {!desk.history.length && <p>No completed audits yet.</p>}
+        {desk.history.map(row => <details key={row.id}><summary>{row.location.name} · {time(row)} · {row.status === 'ABORTED' ? 'Cancelled' : 'Reviewed'}</summary>
+          <p>{row.resolutionReason}</p>{row.countItems.map(i => <p key={i.id}>{i.variant.product.name} · {i.variant.sku} · {qty(i,i.expectedQtyBase)} → {qty(i,i.countedQtyBase ?? 0)} · {i.notes} · {i.adjustmentApproved ? 'Adjusted' : 'Unchanged'}</p>)}</details>)}
+      </section> : <>
+        {admin && pairs.length > 0 && <section className={s.card}><h2><Scale size={19}/> Possible matches</h2><p>Equal differences for the same SKU in this audit. Verify the cause first. Suggestions only notify the manager.</p>
+          {pairs.map(({a,b}) => <div key={a.item.id+b.item.id} className={s.pair}>
+            <div><b>{a.item.variant.product.name} · {a.item.variant.sku}</b><p>{a.row.location.name} (excess) → {b.row.location.name} (missing)</p></div>
+            {amount(a.item,a.item.varianceBase!)}
+            <button onClick={() => send('suggest',{excessId:a.item.id,missingId:b.item.id}, 'Transfer suggested to '+a.row.location.name+'. No stock moved.')}>Suggest transfer <ArrowRight size={15}/></button>
+          </div>)}</section>}
+        {!current ? <section className={s.empty}><ClipboardCheck size={34}/><h2>No open counts</h2><p>{admin ? 'Start an audit for one or more locations.' : 'Your count sheet will appear when the superadmin starts an audit.'}</p></section> :
+          <><div className={s.sites}>{rows.map(row => <button key={row.id} aria-pressed={row.id===current.id} onClick={() => setSelected(row.id)}>
+            <strong>{row.location.name}</strong><span>{row.status==='ACTIVE' ? 'Counting' : 'In review · '+row.countItems.filter(i=>i.varianceBase).length+' differences'}</span>
+          </button>)}</div>
+          <CountSheet key={current.id+current.status} row={current} admin={admin} send={send}
+            entries={drafts[current.id] || {}} save={(id,entry)=>setDrafts(prev=>({...prev,[current.id]:{...prev[current.id],[id]:entry}}))}/></>}
+      </>}
+    </fieldset>}
+  </main>;
+}
 
-  async function handleSaveCount(item: AuditItem) {
-    const val = Number(counts[item.id]);
-    if (!Number.isInteger(val) || val < 0 || val > 2147483647) {
-      setError('Enter a whole number of base units from 0 to 2,147,483,647.');
-      return;
-    }
-    if (!session || !token) return;
-    setBusy(true);
-    setError('');
-    try {
-      const saved = await auditApi<{ recountComparison?: { expected: number; counted: number } }>(`/audits/sessions/${encodeURIComponent(session.id)}/items/${encodeURIComponent(item.id)}/count`, token, {
-        method: 'POST', body: JSON.stringify({ quantityBaseUnits: val }),
-      });
-      await refreshLocationData();
-      if (saved.recountComparison) {
-        setCounts((current) => ({ ...current, [item.id]: '' }));
-        setRecountPrompt({ id: item.id, name: item.variant.product.name, unit: item.variant.product.baseUnit, ...saved.recountComparison });
-      }
-      setNotice(`Saved the ${item.requiresRecount ? 'recount' : 'count'} for ${item.variant.product.name}.`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not save this count.');
-    } finally { setBusy(false); }
-  }
+function Setup({locations,send}:{locations: Site[];send:Send}) {
+  const [ids,setIds] = useState(locations.map(l=>l.id));
+  const [sales,setSales] = useState(false);
+  const [moves,setMoves] = useState(false);
+  return <section className={s.card}><div className={s.row}><h2>Choose locations</h2><button onClick={()=>setIds(ids.length===locations.length ? [] : locations.map(l=>l.id))}>{ids.length===locations.length?'Clear all':'Select all'}</button></div>
+    <div className={s.actions}>{locations.map(l=><label key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setIds(e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id))}/>{l.name}</label>)}</div>
+    <h3>While each location counts</h3>
+    <div className={s.actions}><label><input type="checkbox" checked={sales} onChange={e=>setSales(e.target.checked)}/>Pause sales</label>
+      <label><input type="checkbox" checked={moves} onChange={e=>setMoves(e.target.checked)}/>Pause other stock movements, including transfers and returns</label></div>
+    <p>Pauses end at submission or cancellation. Stock changes during counting require a recount.</p>
+    <button className={s.primary} disabled={!ids.length} onClick={()=>send('start',{locationIds:ids,pauseSales:sales,pauseMovements:moves},'Audit started. Assigned teams have been notified.')}>Begin audit · {ids.length} locations</button>
+  </section>;
+}
 
-  async function handleSubmitCounts() {
-    if (!session || !token) return;
-    setBusy(true);
-    setError('');
-    try {
-      await auditApi(`/audits/sessions/${encodeURIComponent(session.id)}/submit`, token, { method: 'POST' });
-      await refreshLocationData();
-      setNotice('Count submitted. A manager must review and approve any stock adjustments.');
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not submit the audit.'); }
-    finally { setBusy(false); }
-  }
-
-  function handleApproveReconciliation(e: FormEvent) {
-    e.preventDefault();
-    if (!session || !approvalReason.trim() || !token) {
-      setError('Please add a short note explaining the differences before approving.');
-      return;
-    }
-    setBusy(true); setError('');
-    void (async () => {
-      try {
-        await auditApi(`/audits/sessions/${encodeURIComponent(session.id)}/approve`, token, { method: 'POST', body: JSON.stringify({ reason: approvalReason.trim() }) });
-        setApprovalReason(''); await refreshLocationData();
-        setNotice(`Stock count approved. Stock levels are updated and sales have resumed at ${selectedLocation?.name ?? 'this location'}.`);
-      } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not approve the audit.'); }
-      finally { setBusy(false); }
-    })();
-  }
-
-  async function handleAbortAudit(reason: string) {
-    if (!session || !token || !capabilities.canManage) return;
-    setBusy(true); setError('');
-    try {
-      await auditApi(`/audits/sessions/${encodeURIComponent(session.id)}/abort`, token, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) });
-      await refreshLocationData();
-      setNotice(`Audit aborted. No stock adjustment was posted; sales resumed at ${selectedLocation?.name ?? 'this location'}.`);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not abort the audit.'); }
-    finally { setBusy(false); }
-  }
-
-  async function handleRequestRecount(item: AuditItem, reason: string) {
-    if (!session || !token || !capabilities.canManage) return;
-    setBusy(true); setError('');
-    try {
-      await auditApi(`/audits/sessions/${encodeURIComponent(session.id)}/items/${encodeURIComponent(item.id)}/recount-required`, token, {
-        method: 'POST', body: JSON.stringify({ reason: reason.trim() }),
-      });
-      await refreshLocationData();
-      setNotice(`Recount requested for ${item.variant.product.name}. The audit is open again for an authorized counter.`);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not request a recount.'); }
-    finally { setBusy(false); }
-  }
-
-  async function handleSaveSchedule() {
-    if (!token || !locationId || !capabilities.canManage) return;
-    setBusy(true); setError('');
-    try {
-      const saved = await auditApi<Schedule>(`/audits/locations/${encodeURIComponent(locationId)}/schedule`, token, {
-        method: 'PATCH', body: JSON.stringify({ enabled: true, startTime: scheduleTime }),
-      });
-      setSchedule(saved);
-      setNotice('Audit start window saved. Audits are started by a manager or authorized counter during this window.');
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not save the audit window.'); }
-    finally { setBusy(false); }
-  }
-
-  async function handleSaveAllSchedules() {
-    if (!token || !capabilities.canChangeThresholds) return;
-    if (globalStoreTime < '19:00' || globalWarehouseTime < '19:00') {
-      setError('Store and warehouse audit windows must start at or after 7:00 PM.');
-      return;
-    }
-    setBusy(true); setError('');
-    try {
-      const result = await auditApi<GlobalScheduleResult>('/audits/schedule/all', token, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          storeStartTime: globalStoreTime,
-          warehouseStartTime: globalWarehouseTime,
-          reason: globalScheduleReason.trim(),
-        }),
-      });
-      setGlobalScheduleReason('');
-      if (selectedLocation?.type === 'RETAIL_STORE') setScheduleTime(result.storeStartTime);
-      else setScheduleTime(result.warehouseStartTime);
-      await refreshLocationData();
-      setNotice(`Global schedule saved: ${result.storesUpdated} stores and ${result.warehousesUpdated} warehouses updated.`);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not save the global audit schedule.'); }
-    finally { setBusy(false); }
-  }
-
-  async function handleSaveThresholds() {
-    if (!token || !capabilities.canChangeThresholds) return;
-    const selectedPolicy = thresholds.find((threshold) => threshold.scopeKey === policyScope);
-    setBusy(true); setError('');
-    try {
-      const saved = await auditApi<Threshold>('/audits/thresholds', token, {
-        method: 'POST',
-        body: JSON.stringify({
-          categoryId: selectedPolicy?.categoryId ?? null,
-          recountMeasure,
-          recountVariancePercent: Number(percent),
-          recountVarianceUnits: Number(units),
-          highCountAlertQty: highCount.trim() ? Number(highCount) : null,
-          reason: thresholdReason.trim(),
-        }),
-      });
-      setThresholds((current) => [...current.filter((item) => item.scopeKey !== saved.scopeKey), saved]);
-      setThresholdReason('');
-      setNotice('Count policy saved. New audit sessions will use these thresholds.');
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not save the count policy.'); }
-    finally { setBusy(false); }
-  }
-
-  // ---------- Derived view data ----------
-  const items = session?.countItems ?? [];
-  const countedCount = items.filter((i) => i.countedAt || i.countedQtyBase != null).length;
-  const progressPct = items.length ? Math.round((countedCount / items.length) * 100) : 0;
-  const recountCount = items.filter((i) => i.requiresRecount && !i.recountedAt && i.recountQtyBase == null).length;
-  const mismatchCount = items.filter((i) => (i.varianceBase ?? 0) !== 0).length;
-  const lastAudit = sessions.find((row) => row.status === 'APPROVED' || row.status === 'CLOSED');
-  const isFinished = session?.status === 'APPROVED' || session?.status === 'ABORTED';
-  const canSubmit = items.length > 0 && items.every((item) => Boolean(item.countedAt || item.countedQtyBase != null)
-    && (!item.requiresRecount || Boolean(item.recountedAt || item.recountQtyBase != null)));
-  const highCountLimit = highCount.trim() ? Number(highCount) : Number.POSITIVE_INFINITY;
-  const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-  const duration = (a: string, b: string | null) => (b ? `${Math.max(1, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000))} min` : '—');
-  const initials = (name: string) => name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const countWindow = schedule
-    ? `${schedule.locationType === 'RETAIL_STORE' ? 'Every day' : 'Sundays'} from ${schedule.startTime ?? '19:00'} (${schedule.timezone})`
-    : null;
-
-  // Three plain-language steps
-  const steps = ['Start', 'Count', 'Review & finish'];
-  const currentStep = !session ? 0 : session.status === 'ACTIVE' ? 1 : session.status === 'SUBMITTED' ? 2 : 3;
-
-  const hero = (() => {
-    if (!session) return {
-      tone: styles.heroIdle, icon: 'clipboard', eyebrow: 'Step 1 of 3',
-      title: 'Start a stock count',
-      text: `You'll count what's on the shelves at ${locationName}. Sales and transfers pause while you count, so nothing moves.`,
-    };
-    if (session.status === 'ACTIVE') return {
-      tone: styles.heroActive, icon: 'edit', eyebrow: 'Step 2 of 3',
-      title: 'Count each product',
-      text: 'Enter how many you can see on the shelf. Expected quantities stay hidden until you finish, so the count stays honest.',
-    };
-    if (session.status === 'SUBMITTED') return {
-      tone: recountCount ? styles.heroWarn : styles.heroActive, icon: 'eye', eyebrow: 'Step 3 of 3',
-      title: !capabilities.canManage ? 'Submitted for manager review' : recountCount ? `${plural(recountCount, 'product')} need${recountCount === 1 ? 's' : ''} a second count` : 'Check the results',
-      text: !capabilities.canManage
-        ? 'A manager will review the recorded counts and approve any stock adjustment.'
-        : recountCount
-        ? 'The difference is bigger than allowed. Count those items again, then approve.'
-        : `${mismatchCount ? plural(mismatchCount, 'product') + (mismatchCount === 1 ? ' differs.' : ' differ.') : 'Everything matches.'} Add a short note and approve to update stock.`,
-    };
-    if (session.status === 'ABORTED') return {
-      tone: styles.heroIdle, icon: 'x', eyebrow: 'Cancelled',
-      title: 'Stock count cancelled',
-      text: `Nothing was changed and sales have resumed at ${locationName}.`,
-    };
-    return {
-      tone: styles.heroDone, icon: 'check', eyebrow: 'Completed',
-      title: 'All done, stock is updated',
-      text: `Sales have resumed at ${locationName}. Approved by ${session.approvedBy?.email || 'Store Manager'}${session.completedAt ? ` at ${fmtTime(session.completedAt)}` : ''}.`,
-    };
-  })();
-
-  return (
-    <div className={`${styles.page} app-page`}>
-      {/* ---------- Header ---------- */}
-      <header className={styles.header}>
-        <div>
-          <h1>Stock counts</h1>
-          <p>Choose a location to start, resume or review a stock count.</p>
-        </div>
-        <div className={styles.headerActions}>
-        {capabilities.canManage && <a className={styles.settingsJump} href="#count-settings" onClick={() => {
-          const details = document.querySelector<HTMLDetailsElement>('#count-settings');
-          if (details) details.open = true;
-        }}><Icon name="settings" size={16} /> Count settings</a>}
-        <PillDropdown<string>
-          value={locationId}
-          heading="Store to count"
-          ariaLabel="Store to count"
-          icon={<Icon name="mapPin" size={14} />}
-          disabled={isLocationFrozen}
-          title={isLocationFrozen ? 'Finish or cancel the current count to switch stores' : undefined}
-          options={locations.map((loc) => ({ value: loc.id, label: `${loc.name}${loc.type === 'WAREHOUSE' ? ' (Warehouse)' : ''}` }))}
-          onChange={(next) => {
-            const selected = locations.find((location) => location.id === next);
-            if (!selected) return;
-            setLocationId(next); setSession(null); setError('');
-            window.localStorage.setItem('premium-retail-location-scope', selected.name);
-            window.dispatchEvent(new CustomEvent('premium-retail-location-change', { detail: selected.name }));
-          }}
-        />
-      </div>
-      </header>
-
-      {error && <Feedback tone="error" onDismiss={() => setError('')} action={!token && <a href="/login?returnUrl=%2Faudits">Sign in</a>}>{error}</Feedback>}
-      {notice && !error && <Feedback tone="success" onDismiss={() => setNotice('')}>{notice}</Feedback>}
-
-      <div className={styles.layout}>
-        {loading && <div className={styles.card} role="status">Loading authorized audit data…</div>}
-        <main className={styles.main}>
-          <section className={`${styles.hero} ${hero.tone}`}>
-            <div className={styles.heroBody}>
-              <span className={styles.heroIcon}><Icon name={hero.icon} size={24} /></span>
-              <div className={styles.heroText}>
-                <span className={styles.eyebrow}>{locationName}</span>
-                <h2>{hero.title}</h2>
-                <p>{hero.text}</p>
-              </div>
-            </div>
-
-            {/* simple 3-step progress */}
-            <ol className={styles.steps} aria-label="Stock count progress">
-              {steps.map((label, idx) => {
-                const state = idx < currentStep ? styles.stepDone : idx === currentStep ? styles.stepNow : '';
-                return (
-                  <li key={label} className={state} aria-current={idx === currentStep ? 'step' : undefined}>
-                    <span>{idx < currentStep ? <Icon name="check" size={12} /> : idx + 1}</span>
-                    {label}
-                  </li>
-                );
-              })}
-            </ol>
-
-            {session?.status !== 'SUBMITTED' && (
-            <div className={styles.heroActions}>
-              {(!session || isFinished) && (
-                <>
-                  <button type="button" onClick={handleStartAudit} disabled={busy || loading || !capabilities.canManage || !schedule?.canStartNow} className={styles.primaryButton}>
-                    <Icon name="play" size={16} /> {isFinished ? 'Start a new count' : 'Start stock count'}
-                  </button>
-                  <span className={styles.heroHint}>
-                    {!capabilities.canManage ? 'A manager starts the count.' : !schedule ? 'Schedule unavailable.' : !schedule.canStartNow ? `Count window: ${countWindow}.` : lastAudit ? <>Last approved count: <b>{fmtDate(lastAudit.startedAt)}</b> · {plural(lastAudit._count.countItems, 'product')}</> : 'No approved audits yet'}
-                  </span>
-                </>
-              )}
-              {session?.status === 'ACTIVE' && (
-                <>
-                  <div className={styles.heroProgress}>
-                    <span><b>{countedCount}</b> of {plural(items.length, 'product')} counted</span>
-                    <span className={styles.track}><i style={{ width: `${progressPct}%` }} /></span>
-                  </div>
-                  {capabilities.canManage && <button type="button" onClick={() => setReasonAction({ title: 'Abort stock count?', description: 'Sales resume at this location when the count is aborted.', submit: handleAbortAudit })} className={styles.textButton} disabled={busy}>Abort audit</button>}
-                  <button type="button" onClick={handleSubmitCounts} className={styles.primaryButton} disabled={busy || !canSubmit} title={!canSubmit ? 'Save every count and any required recount first' : undefined}>
-                    <Icon name="check" size={16} /> Finish counting
-                  </button>
-                </>
-              )}
-            </div>
-            )}
-
-            {isLocationFrozen && (
-              <div className={styles.pausedNote}><Icon name="lock" size={14} /> Sales and transfers are paused at {locationName} until a manager approves or aborts this audit.</div>
-            )}
-          </section>
-
-          {/* ---------- Product list ---------- */}
-          {session && (
-            <section className={styles.card}>
-              <div className={styles.cardHead}>
-                <h3>{session.status === 'ACTIVE' ? 'Products to count' : 'Results'}</h3>
-                <span className={styles.muted}>{plural(items.length, 'product')}</span>
-              </div>
-
-              <ul className={styles.list}>
-                {items.map((item) => {
-                  const expected = item.expectedQtyBase ?? 0;
-                  const finalCount = item.recountQtyBase ?? item.countedQtyBase ?? 0;
-                  const diff = item.varianceBase ?? 0;
-                  const draft = counts[item.id] ?? '';
-                  const unit = item.variant.product.baseUnit;
-                  const done = Boolean(item.countedAt || item.countedQtyBase != null);
-                  const canEditCount = canEnterCounts && (!done || (item.requiresRecount && !item.recountedAt));
-                  const typo = draft !== '' && Number(draft) > highCountLimit;
-                  return (
-                    <li key={item.id} className={`${styles.item} ${item.requiresRecount ? styles.itemWarn : ''} ${session.status === 'ACTIVE' && done ? styles.itemDone : ''}`}>
-                      <div className={styles.itemInfo}>
-                        <span className={styles.thumb}>{initials(item.variant.product.name)}</span>
-                        <div>
-                          <strong>{item.variant.product.name}</strong>
-                          <small>{item.variant.name} · {item.variant.sku}</small>
-                          {(item.variant.product.unitsPerCarton ?? 0) > 1 && <small>1 carton = {item.variant.product.unitsPerCarton} {unit}s</small>}
-                        </div>
-                      </div>
-
-                      {session.status === 'ACTIVE' && canEnterCounts && (
-                        <div className={styles.itemCount}>
-                          <div className={styles.countRow}>
-                          <div className={styles.counter}>
-                            <button type="button" onClick={() => setCounts({ ...counts, [item.id]: String(Math.max(0, (Number(draft) || 0) - 1)) })} aria-label="One less" disabled={!canEditCount || busy}><Minus size="1em" className="inline-icon" aria-hidden="true" /></button>
-                            <input type="number" min="0" inputMode="numeric" placeholder={item.requiresRecount ? 'Enter recount' : '0'} value={draft} disabled={!canEditCount || busy} onChange={(e) => setCounts({ ...counts, [item.id]: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && draft !== '') void handleSaveCount(item); }} id={`audit-count-${item.id}`} aria-label={`How many ${item.variant.product.name}`} />
-                            <button type="button" onClick={() => setCounts({ ...counts, [item.id]: String((Number(draft) || 0) + 1) })} aria-label="One more" disabled={!canEditCount || busy}><Plus size="1em" className="inline-icon" aria-hidden="true" /></button>
-                          </div>
-                          <span className={styles.unit}>{unit}s</span>
-                          {done && (!item.requiresRecount || item.recountedAt) ? (
-                            <span className={styles.savedTag}><Icon name="check" size={13} /> Saved</span>
-                          ) : (
-                            <button type="button" onClick={() => void handleSaveCount(item)} className={styles.saveButton} disabled={draft === '' || busy}>Save</button>
-                          )}
-                          </div>
-                          {item.requiresRecount && !item.recountedAt && <span className={styles.typo}><Icon name="rotateCcw" size={12} /> {item.recountRequestReason ? 'Recount requested.' : 'Threshold exceeded. Enter a second count.'}</span>}
-                          {item.recountComparison && <button type="button" className={styles.saveButton} onClick={() => {
-                            const { expected, counted } = item.recountComparison!;
-                            setRecountPrompt({ id: item.id, name: item.variant.product.name, unit, expected, counted });
-                          }}>Review variance</button>}
-                          {typo && <span className={styles.typo}><Icon name="alert" size={12} /> That&apos;s a lot. Please double-check.</span>}
-                        </div>
-                      )}
-
-                      {session.status === 'ACTIVE' && !canEnterCounts && (
-                        <div className={styles.itemResult}><span className={styles.badge}>Waiting for authorized counters</span></div>
-                      )}
-
-                      {session.status !== 'ACTIVE' && (
-                        <div className={styles.itemResult}>
-                          <div className={styles.numbers}>
-                            <div><small>Expected</small><b>{capabilities.canManage || session.status === 'APPROVED' ? expected : 'Hidden until manager review'}</b></div>
-                            <div><small>You counted</small><b>{item.recountQtyBase ?? item.countedQtyBase ?? '—'}</b></div>
-                            <div><small>Difference</small><b className={diff < 0 ? styles.neg : diff > 0 ? styles.pos : ''}>{capabilities.canManage || session.status === 'APPROVED' ? (diff > 0 ? `+${diff}` : diff) : 'Pending manager review'}</b></div>
-                          </div>
-                          {capabilities.canManage && <span className={styles.tileSub}>
-                            Counted {item.countedBy?.email ? `by ${item.countedBy.email}` : ''}{item.countedAt ? ` · ${fmtDate(item.countedAt)} ${fmtTime(item.countedAt)}` : ''}
-                            {item.recountedAt ? ` · Recount ${item.recountedBy?.email ? `by ${item.recountedBy.email}` : ''} ${fmtTime(item.recountedAt)}` : ''}
-                          </span>}
-                          {capabilities.canManage && item.recountRequestReason && <span className={styles.tileSub}>Recount requested: {item.recountRequestReason}</span>}
-                          {capabilities.canManage && item.highCountAlert && <span className={`${styles.badge} ${styles.badgeWarn}`}>High-count alert</span>}
-                          {!capabilities.canManage && session.status === 'SUBMITTED' ? (
-                            <span className={styles.badge}>Submitted · awaiting manager review</span>
-                          ) : item.requiresRecount && item.recountedAt ? (
-                            <span className={`${styles.badge} ${styles.badgeWarn}`}>Recount recorded</span>
-                          ) : capabilities.canManage && session.status === 'SUBMITTED' && item.requiresRecount ? (
-                            <div className={styles.finishActions}>
-                              <span className={`${styles.badge} ${styles.badgeWarn}`}>Recount required before submission</span>
-                              <button type="button" onClick={() => setReasonAction({ title: `Request a recount for ${item.variant.product.name}?`, submit: (reason) => handleRequestRecount(item, reason) })} className={styles.textButton} disabled={busy}>Request another recount</button>
-                            </div>
-                          ) : capabilities.canManage && session.status === 'SUBMITTED' ? (
-                            <button type="button" onClick={() => setReasonAction({ title: `Request a recount for ${item.variant.product.name}?`, submit: (reason) => handleRequestRecount(item, reason) })} className={styles.textButton} disabled={busy}>Request recount</button>
-                          ) : (
-                            <span className={`${styles.badge} ${diff === 0 ? styles.badgeGood : styles.badgeWarn}`}>{diff === 0 ? 'Matches' : diff < 0 ? `${Math.abs(diff)} missing` : `${diff} extra`}</span>
-                          )}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-
-              {session.status === 'SUBMITTED' && capabilities.canManage && (
-                <form onSubmit={handleApproveReconciliation} className={styles.finish}>
-                  <label className={styles.field}>
-                    <span>What caused the differences?</span>
-                    <textarea rows={2} required placeholder="e.g. 2 packs were damaged and thrown away" value={approvalReason} onChange={(e) => setApprovalReason(e.target.value)} />
-                  </label>
-                  <div className={styles.finishActions}>
-                    <button type="button" onClick={() => setReasonAction({ title: 'Abort stock count?', description: 'Sales resume at this location when the count is aborted.', submit: handleAbortAudit })} className={styles.textButton} disabled={busy}>Abort audit</button>
-                    <button type="submit" className={styles.successButton} disabled={busy}><Icon name="check" size={16} /> Approve &amp; update stock</button>
-                  </div>
-                </form>
-              )}
-
-              {isFinished && session.resolutionReason && (
-                <p className={styles.note}><Icon name="fileText" size={14} /> {session.resolutionReason}</p>
-              )}
-            </section>
-          )}
-
-        </main>
-
-        {/* ---------- Side: history + settings ---------- */}
-        <aside className={styles.side}>
-          <section className={styles.card}>
-            <div className={styles.cardHead}>
-              <h3>Past counts</h3>
-              <a href="/reports?tab=auditVariances" className={styles.link}>See details</a>
-            </div>
-            <ul className={styles.history}>
-              {sessions.length === 0 && <li className={styles.cardSub}>No audit history for this location yet.</li>}
-              {sessions.map((row) => (
-                <li key={row.id}>
-                  <span className={styles.historyIcon}><Icon name="check" size={13} /></span>
-                  <div>
-                    <strong>{fmtDate(row.startedAt)}</strong>
-                    <small>{plural(row._count.countItems, 'product')} · {duration(row.startedAt, row.completedAt)}</small>
-                  </div>
-                  <span className={`${styles.badge} ${row.status === 'APPROVED' ? styles.badgeGood : ''}`}>{row.status === 'APPROVED' ? 'Approved' : row.status.toLowerCase()}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <details className={`${styles.card} ${styles.tips}`}>
-            <summary>Counting tips</summary>
-            <ul>
-              <li><Icon name="box" size={15} /><span>Check the back room and display shelves, not just the front.</span></li>
-              <li><Icon name="edit" size={15} /><span>Count single packs, not cartons. Open cartons and count what&apos;s inside.</span></li>
-              <li><Icon name="alert" size={15} /><span>Damaged items still count. Mention them in the final note.</span></li>
-              <li><Icon name="check" size={15} /><span>Save each product as you go, so nothing is lost if you&apos;re interrupted.</span></li>
-            </ul>
-          </details>
-
-        </aside>
-      </div>
-          {capabilities.canManage && <details id="count-settings" className={`${styles.card} ${styles.settings}`}>
-            <summary>
-              <span><Icon name="settings" size={16} /> Count settings</span>
-              <Icon name="chevron" size={16} />
-            </summary>
-            <div className={styles.settingsBody}>
-              {capabilities.canChangeThresholds && <div className={styles.settingGroup}>
-                <h4>Global audit times · Super Admin</h4>
-                <p>Apply the same local start time to every active store and warehouse. Stores run daily; warehouses run Sundays.</p>
-                <div className={styles.globalScheduleGrid}>
-                  <label className={styles.field}>
-                    <span>All stores · daily</span>
-                    <input type="time" min="19:00" value={globalStoreTime} disabled={busy} onChange={(e) => setGlobalStoreTime(e.target.value)} />
-                  </label>
-                  <label className={styles.field}>
-                    <span>All warehouses · Sundays</span>
-                    <input type="time" min="19:00" value={globalWarehouseTime} disabled={busy} onChange={(e) => setGlobalWarehouseTime(e.target.value)} />
-                  </label>
-                </div>
-                <label className={styles.field}>
-                  <span>Reason for global change</span>
-                  <input value={globalScheduleReason} maxLength={500} disabled={busy} onChange={(e) => setGlobalScheduleReason(e.target.value)} placeholder="Why are all audit times changing?" />
-                  <small>Times must be 7:00 PM or later in each location&apos;s local time zone. Existing active audits are not interrupted.</small>
-                </label>
-                <button type="button" className={styles.saveButton} onClick={() => void handleSaveAllSchedules()} disabled={busy || globalStoreTime < '19:00' || globalWarehouseTime < '19:00' || globalScheduleReason.trim().length < 3}>Apply to all active locations</button>
-              </div>}
-              <div className={styles.settingGroup}>
-                <h4>When counts can start</h4>
-                <p>{countWindow ? `${countWindow}.` : 'Schedule unavailable.'}</p>
-                <label className={styles.field}>
-                  <span>Start time</span>
-                  <input type="time" min="19:00" value={scheduleTime} disabled={busy} onChange={(e) => setScheduleTime(e.target.value)} />
-                  <small>Must be 7:00 PM or later. This opens the window; an authorized person starts the physical count.</small>
-                </label>
-                <button type="button" className={styles.saveButton} onClick={() => void handleSaveSchedule()} disabled={busy || scheduleTime < '19:00'}>Save start window</button>
-              </div>
-              <div className={styles.settingGroup}>
-                <h4>When to ask for a second count</h4>
-                <label className={styles.field}>
-                  <span>Policy scope</span>
-                  <select value={policyScope} disabled={!capabilities.canChangeThresholds || busy} onChange={(event) => {
-                    const scope = event.target.value;
-                    setPolicyScope(scope);
-                    const policy = thresholds.find((threshold) => threshold.scopeKey === scope);
-                    if (policy) {
-                      setRecountMeasure(policy.recountMeasure ?? 'either');
-                      setPercent(String(policy.recountVariancePercent));
-                      setUnits(String(policy.recountVarianceUnits));
-                      setHighCount(policy.highCountAlertQty === null ? '' : String(policy.highCountAlertQty));
-                    }
-                  }}>
-                    {thresholds.map((threshold) => <option key={threshold.scopeKey} value={threshold.scopeKey}>{threshold.category?.name ?? 'Global default'}</option>)}
-                  </select>
-                </label>
-                <label className={styles.field}><span>Measure the difference by</span>
-                  <select value={recountMeasure} disabled={!capabilities.canChangeThresholds || busy} onChange={(e) => setRecountMeasure(e.target.value)}>
-                    <option value="either">Either units or percentage</option>
-                    <option value="units">Units only</option>
-                    <option value="percent">Percentage only</option>
-                  </select>
-                </label>
-                <label className={styles.inline}>
-                  <span>Difference over</span>
-                  <input type="number" step="0.1" min="0" max="100" value={percent} disabled={!capabilities.canChangeThresholds || busy} onChange={(e) => setPercent(e.target.value)} aria-label="Percent difference" />
-                  <em>%</em>
-                </label>
-                <label className={styles.inline}>
-                  <span>or more than</span>
-                  <input type="number" min="0" value={units} disabled={!capabilities.canChangeThresholds || busy} onChange={(e) => setUnits(e.target.value)} aria-label="Unit difference" />
-                  <em>units</em>
-                </label>
-                <label className={styles.inline}>
-                  <span>Warn if a count is over</span>
-                  <input type="number" min="1" value={highCount} placeholder="Disabled" disabled={!capabilities.canChangeThresholds || busy} onChange={(e) => setHighCount(e.target.value)} aria-label="High count warning" />
-                  <em>{highCount ? 'units' : 'off'}</em>
-                </label>
-                {capabilities.canChangeThresholds && <>
-                  <label className={styles.field}><span>Reason for policy change</span><input value={thresholdReason} maxLength={500} onChange={(event) => setThresholdReason(event.target.value)} placeholder="Why is this policy changing?" /></label>
-                  <button type="button" className={styles.saveButton} onClick={() => void handleSaveThresholds()} disabled={busy || !thresholdReason.trim()}>Save count policy</button>
-                </>}
-              </div>
-            </div>
-          </details>}
-      {recountPrompt && <ConfirmAction title="Cross-check the warehouse count" confirmLabel="Enter recount" cancelLabel="Later"
-        onCancel={() => setRecountPrompt(null)} onConfirm={() => {
-          const input = document.getElementById(`audit-count-${recountPrompt.id}`);
-          setRecountPrompt(null);
-          requestAnimationFrame(() => input?.focus());
-        }}>
-        <p><strong>{recountPrompt.name}</strong></p>
-        <p>Expected {recountPrompt.expected} · Counted {recountPrompt.counted} ({recountPrompt.unit})</p>
-        <p>Count this item again before submitting the audit.</p>
-      </ConfirmAction>}
-      {reasonAction && <ReasonDialog action={reasonAction} onClose={() => setReasonAction(null)} />}
-
+function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:Send;entries:Record<string,Entry>;save:(id:string,entry:Entry)=>void}) {
+  const active = row.status === 'ACTIVE';
+  const [adjust,setAdjust] = useState<string[]>([]);
+  const [reason,setReason] = useState('');
+  const [action,setAction] = useState(active?'recount':'approve');
+  const [filter,setFilter] = useState('');
+  const [only,setOnly] = useState(!active && row.countItems.some(i=>i.varianceBase));
+  const items = row.countItems.map(i=>({id:i.id,quantity:packets(i,entries[i.id]),reason:entries[i.id]?.reason || ''}));
+  const complete = items.filter((v,index)=>v.quantity!==null && (v.quantity===row.countItems[index].expectedQtyBase || v.reason.trim())).length;
+  const route='sessions/'+row.id+'/';
+  const shown=row.countItems.filter(i=>(!only || i.varianceBase) && [i.variant.product.name,i.variant.sku,i.variant.name].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  return <section className={s.card}>
+    <div className={s.row}><div><h2>{row.location.name}</h2><p>Started {time(row)} · {active ? 'Paused activities · '+restrictions(row) : 'Submitted for review · trading open'}</p></div>
+      <div className={s.actions}><input type="search" aria-label="Search products" placeholder="Search product or SKU" value={filter} onChange={e=>setFilter(e.target.value)}/>
+      {!active && <label><input type="checkbox" checked={only} onChange={e=>setOnly(e.target.checked)}/>Differences only</label>}</div>
     </div>
-  );
+    <div className={s.table}>
+      <div className={s.head}><span>Product</span><span>System</span><span>Physical count</span><span>Difference</span><span>Reason</span></div>
+      {!shown.length && <p>No matching items.</p>}
+      {shown.map(i=>{
+        const entry=entries[i.id] || {value:'',cartons:(i.cartonSize || 0)>1,reason:''};
+        const change=(patch:Partial<Entry>)=>save(i.id,{...entry,...patch});
+        const count=active?packets(i,entry):i.countedQtyBase;
+        const delta=count===null?null:count-i.expectedQtyBase;
+        const sku=i.variant.sku;
+        return <div className={s.line} key={i.id}>
+          <div><strong>{i.variant.product.name}</strong><p>{sku} · {i.variant.name}</p></div>
+          <div><small>System</small>{amount(i,i.expectedQtyBase)}</div>
+          <div><small>Physical count</small>{active ? <>
+            <div className={s.input}><input type="number" min="0" step={entry.cartons?'any':1} placeholder="Count" aria-label={'Count '+sku} value={entry.value} onChange={e=>change({value:e.target.value})}/>
+              <select aria-label={'Unit '+sku} value={entry.cartons?'c':'u'} onChange={e=>{
+                const cartons=e.target.value==='c';
+                change({cartons,value:count===null?'':String(cartons?count/i.cartonSize!:count)});
+              }}>{(i.cartonSize||0)>1 && <option value="c">Cartons</option>}<option value="u">{unit(i)}</option></select></div>
+            {count!==null ? <p>{qty(i,count)}</p> : entry.value && <p className={s.loss}>Enter whole individual units</p>}</> : amount(i,count??0)}</div>
+          <div className={delta && delta<0?s.loss:s.gain}>{delta===null?'—':delta===0?'Match':<><b>{delta<0?'Missing':'Excess'}</b><br/>{amount(i,Math.abs(delta))}</>}</div>
+          <div>{active ? <input aria-label={'Reason '+sku} maxLength={500} value={entry.reason} placeholder={delta?'Reason required':'Optional note'} onChange={e=>change({reason:e.target.value})}/> :
+            <>{i.notes || '—'}{admin && !!delta && action==='approve' && <label><input type="checkbox" checked={adjust.includes(i.id)} onChange={e=>setAdjust(e.target.checked?[...adjust,i.id]:adjust.filter(id=>id!==i.id))}/>Adjust stock</label>}</>}</div>
+        </div>;
+      })}
+    </div>
+    {active && <div className={s.row}><div><b>{complete} of {items.length} ready</b><p>Enter every count, including zero. Submitting leaves stock unchanged.</p></div>
+      <button className={s.primary} disabled={!items.length || complete!==items.length} onClick={()=>send(route+'submit',{items},'Submitted for superadmin review.')}>Submit counts</button></div>}
+    {admin && <div className={s.decision}><h3>Superadmin decision · {row.location.name}</h3>
+      <div className={s.actions}><select aria-label="Decision" value={action} onChange={e=>setAction(e.target.value)}>
+        {!active && <option value="approve">Finish review</option>}<option value="recount">Request recount</option><option value="abort">Cancel count</option>
+      </select><input aria-label="Decision reason" value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} placeholder="Decision reason"/>
+      <button className={s.primary} disabled={!reason.trim()} onClick={()=>{
+        const selected=action==='approve'?adjust:[];
+        const preview=row.countItems.filter(i=>selected.includes(i.id)).map(i=>i.variant.sku+' · '+qty(i,i.expectedQtyBase)+' → '+qty(i,i.countedQtyBase!));
+        if(window.confirm([row.location.name,...preview,action==='recount'?'Start a fresh count with the same pauses?':'Close this count? All unselected items stay unchanged.'].join('\n')))
+          void send(route+'review',{action,reason,adjustIds:selected,version:row.status},'Decision recorded for '+row.location.name+'.');
+      }}>{action==='approve' ? adjust.length?'Adjust '+adjust.length+' and close':'Close without changes':action==='recount'?'Restart count':'Cancel count'}</button></div>
+      <p>{action==='approve'?'Only checked products change. Unchecked products keep their current stock.':'No stock adjustment. '+(action==='recount'?'A fresh count will replace this sheet. Paused activities · '+restrictions(row):'All audit pauses will end.')}</p>
+    </div>}
+  </section>;
 }

@@ -12,7 +12,7 @@ export interface NavGroup {
 
 export const ATTENDANCE_MANAGER_ROLES = ['SUPER_ADMIN', 'ADMIN', 'STORE_MANAGER', 'CENTRAL_MANAGER', 'SUB_WAREHOUSE_MANAGER'];
 
-export const SHOW_STOCK_COUNTS = false;
+export const SHOW_STOCK_COUNTS = true;
 
 export const ALL_NAV_GROUPS: NavGroup[] = [
   {

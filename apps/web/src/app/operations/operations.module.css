@@ -57,7 +57,7 @@
   align-items: center;
   gap: 14px;
   min-width: 0;
-  height: 72px;
+  min-height: 72px;
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid transparent;
@@ -489,3 +489,5 @@ button.summaryCard { cursor: pointer; }
 .note { white-space: pre-line; overflow-wrap: anywhere; }
 
 .progressLine dd, .packingLine dd, .qtyTotal b { overflow-wrap: anywhere; white-space: normal; }
+.row { padding-block: 12px; }
+.items small { white-space: normal; }
