@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import { calculate, dates, defaults, overlaps, PaySettings, RunInput, Approval, Schedule, LeaveInput } from './pay-cycle';
 import { PERMISSIONS, can } from '../../common/decorators/permission.decorator';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
@@ -24,7 +26,7 @@ const payrollFields = {
 } satisfies Prisma.PayrollRecordSelect;
 
 const loanFields = {
-  id: true, amount: true, status: true, monthlyInstallment: true, kind: true, issueDate: true, terms: true,
+  id: true, amount: true, status: true, monthlyInstallment: true, frequency:true, recoveryStart:true, kind: true, issueDate: true, terms: true,
   repayments: { orderBy: { paymentDate: 'desc' }, select: {
     id: true, amount: true, status: true, payrollId: true, isPayrollDeduction: true, paymentDate: true,
     payroll: { select: { period: true } },
@@ -68,6 +70,107 @@ function checkPayrollRevision(basis: Prisma.JsonValue, expected: string | null |
 @Injectable()
 export class StaffRecordsService {
   constructor(private readonly prisma: PrismaService, private readonly users: UsersService) {}
+
+  async cycle(id:string,actor:RequestUser,change?:PaySettings|RunInput|Approval){
+    this.checkPayrollAccess(actor);
+    const staff=await this.employee(id,actor);
+    const {currency,timezone}=staff.location.company;
+    return this.prisma.$transaction(async tx=>{
+      const lock=await tx.$queryRaw<any[]>`SELECT id FROM employees WHERE id=${id} AND location_id=${staff.locationId} FOR UPDATE`;
+      if(!lock.length) throw new ConflictException('Employee moved');
+      const config=await tx.paySetup.findUnique({where:{employeeId:id}});
+      const settings=(config?.settings??defaults) as unknown as PaySettings;
+      type Draft={input:RunInput;revision:string;result:Awaited<ReturnType<typeof calculate>>;settings:PaySettings;currency:string};
+      const draft=config?.draft as unknown as Draft|null;
+      if(!change) return {settings,draft,today:localDay(new Date(),timezone)};
+      if('mode' in change){
+        if(change.priority!==settings.priority&&actor.role!==Role.SUPER_ADMIN) throw new ForbiddenException('Only superadmin can set payment priority');
+        if(+change.rate<=0) throw new BadRequestException('Enter a positive salary rate');
+        if(+change.hours>24||+change.hours<=0) throw new BadRequestException('Enter paid leave hours between 0 and 24');
+        await tx.paySetup.upsert({where:{employeeId:id},create:{employeeId:id,settings:{...change}},update:{settings:{...change}}});
+        return {saved:true};
+      }
+      if((change.revision??null)!==(draft?.revision??null)) throw new ConflictException('Draft changed. Reopen payroll.');
+      const input='from' in change?change:draft?.input;
+      if(!input||!config) throw new BadRequestException('Save pay settings and a draft first');
+      if(input.from<staff.hireDate.toISOString().slice(0,10)) throw new BadRequestException('Start the pay period on or after the joining date');
+      const result=await calculate(tx,id,staff.locationId,timezone,input,settings,localDay);
+      if('from' in change){
+        const next={revision:randomUUID(),input:{...input},settings:{...settings},currency,result};
+        await tx.paySetup.update({where:{employeeId:id},data:{draft:next}});
+        return next;
+      }
+      if(!draft||!isDeepStrictEqual(result,draft.result)||!isDeepStrictEqual(settings,draft.settings)||draft.currency!==currency)
+        throw new ConflictException('Pay inputs changed. Save and review the draft again.');
+      if(result.issues.length) throw new BadRequestException(result.issues.join(', '));
+      const extra=Prisma.Decimal.max(0,new Prisma.Decimal(result.net).neg());
+      let addedLoan:string|null=null;
+      if(extra.gt(0)){
+        if(change.convert!=='YES'||actor.role!==Role.SUPER_ADMIN) throw new ForbiddenException('Superadmin must confirm adding the overpayment to a loan');
+        const target=change.loanId?await tx.loan.findFirst({where:{id:change.loanId,employeeId:id,status:'ACTIVE',kind:'LOAN'}}):null;
+        if(change.loanId&&!target) throw new ConflictException('Choose an active loan');
+        if(extra.add(target?.amount??0).gt('9999999999.99')) throw new BadRequestException('Loan exceeds the supported amount');
+        const loan=target?await tx.loan.update({where:{id:target.id},data:{amount:{increment:extra}}}):
+          await tx.loan.create({data:{employeeId:id,amount:extra,frequency:'MANUAL',issueDate:new Date(),approvedByUserId:actor.userId,terms:'Account Pay overpayment · '+input.to}});
+        addedLoan=loan.id;
+        await tx.auditEvent.create({data:{actorId:actor.userId,action:'PAYROLL_OVERPAYMENT',targetEntity:'Loan',targetId:loan.id,afterValue:JSON.stringify({amount:extra.toFixed(2),reference:input.reference,period:input.to})}});
+      }
+      // Only the earned portion of the bank transfer offsets wages. The rest is a separate loan entry.
+      const record=await tx.payrollRecord.create({data:{employeeId:id,period:input.from+' – '+input.to,base:result.base,
+        bonus:input.bonus,allowances:input.allowances,deductions:new Prisma.Decimal(input.account).sub(extra),advanceRecovery:result.recovery,net:Prisma.Decimal.max(0,result.net),
+        currency,createdById:actor.userId,attendanceBasis:{...result,settings:{...settings},input:{...input},revision:draft.revision,
+          approvedAt:new Date().toISOString(),addedLoan,overpayment:extra.toFixed(2)}}});
+      for(const a of result.allocations){
+        if(!+a.amount) continue;
+        const data={loanId:a.id,payrollId:record.id,isPayrollDeduction:true,amount:a.amount,status:'CONFIRMED' as const,paymentDate:new Date(),confirmedByUserId:actor.userId};
+        if(a.queued){
+          if(+a.amount<+a.due) await tx.repayment.create({data:{loanId:a.id,amount:new Prisma.Decimal(a.due).sub(a.amount),isPayrollDeduction:true,paymentDate:new Date()}});
+          await tx.repayment.update({where:{id:a.queued},data});
+        } else await tx.repayment.create({data});
+        const loan=await tx.loan.findUniqueOrThrow({where:{id:a.id},select:loanFields});
+        if(loan.repayments.filter(r=>r.status==='CONFIRMED').reduce((n,r)=>n.sub(r.amount),loan.amount).lte(0))
+          await tx.loan.update({where:{id:a.id},data:{status:'FULLY_REPAID'}});
+      }
+      await tx.paySetup.update({where:{employeeId:id},data:{draft:Prisma.DbNull}});
+      return {id:record.id};
+    },{isolationLevel:'Serializable'});
+  }
+
+  async schedule(id:string,loanId:string,data:Schedule,actor:RequestUser){
+    this.checkPayrollAccess(actor);
+    await this.employee(id,actor);
+    dates(data.start,data.start);
+    const loan=await this.prisma.loan.findFirst({where:{id:loanId,employeeId:id,status:'ACTIVE'}});
+    if(!loan||+data.amount>Number(loan.amount)||(data.frequency!=='MANUAL'&&!+data.amount)) throw new BadRequestException('Check the loan installment');
+    return this.prisma.loan.update({where:{id:loanId},data:{frequency:data.frequency,recoveryStart:new Date(data.start),monthlyInstallment:data.frequency==='MANUAL'?null:data.amount}});
+  }
+
+  async leave(actor:RequestUser,team:boolean,request?:LeaveInput,decision?:{id:string;status:string}){
+    if(team&&actor.role!==Role.SUPER_ADMIN&&!['STORE_MANAGER','SUB_WAREHOUSE_MANAGER','CENTRAL_MANAGER','WAREHOUSE_MANAGER'].includes(actor.role))
+      throw new ForbiddenException('Manager access required');
+    const scope=team?this.locationScope(actor):{userId:actor.userId};
+    if(!request&&!decision) return this.prisma.staffLeave.findMany({where:{employee:scope,...(team&&actor.role!==Role.SUPER_ADMIN?{locationId:{in:actor.locationIds}}:{})},
+      include:{employee:{select:{firstName:true,lastName:true,employeeCode:true,location:{select:{name:true}}}}},orderBy:[{day:'desc'}]});
+    return this.prisma.$transaction(async tx=>{
+      const item=decision?await tx.staffLeave.findFirst({where:{id:decision.id,status:'PENDING',employee:scope}}):null;
+      if(decision&&!item) throw new ConflictException('Leave already reviewed or unavailable');
+      const employee=await tx.employee.findFirst({where:{...scope,isActive:true,...(item?{id:item.employeeId,locationId:item.locationId}:{})}});
+      if(!employee||decision&&employee.userId===actor.userId) throw new ForbiddenException('An assigned employee and independent reviewer are required');
+      await tx.$queryRaw`SELECT id FROM employees WHERE id=${employee.id} FOR UPDATE`;
+      const days=request?dates(request.from,request.to):[item!.day.toISOString().slice(0,10)];
+      const periods=await tx.payrollRecord.findMany({where:{employeeId:employee.id},select:{period:true}});
+      if(decision?.status!=='REJECTED'&&periods.some(r=>overlaps(r.period,days[0],days[days.length-1]))) throw new ConflictException('Payroll already covers these dates');
+      if(request){
+        if(!request.reason.trim()||days[0]<employee.hireDate.toISOString().slice(0,10)) throw new BadRequestException('Check joining date and leave reason');
+        const saved=await tx.staffLeave.createMany({data:days.map(day=>({day:new Date(day),employeeId:employee.id,locationId:employee.locationId,reason:request.reason.trim()})),skipDuplicates:true});
+        if(saved.count!==days.length) throw new ConflictException('Leave already requested for these dates');
+        return saved;
+      }
+      const updated=await tx.staffLeave.updateMany({where:{id:item!.id,status:'PENDING'},data:{status:decision!.status,reviewedBy:actor.userId,reviewedAt:new Date()}});
+      if(!updated.count) throw new ConflictException('Already reviewed');
+      return updated;
+    });
+  }
 
   private locationScope(actor: RequestUser): Prisma.EmployeeWhereInput {
     return actor.role === Role.SUPER_ADMIN ? {} : { locationId: { in: actor.locationIds } };
@@ -166,7 +269,7 @@ export class StaffRecordsService {
     const timezone = staff.location.company.timezone;
     const today = localDay(new Date(), timezone);
     const days = await this.prisma.$queryRaw<Array<{ date: string; missed: boolean }>>(Prisma.sql`
-      SELECT d.work_date::text AS date, d.work_date < ${today}::date AND NOT EXISTS (
+      SELECT d.work_date::text AS date, d.work_date < ${today}::date AND NOT EXISTS (SELECT 1 FROM staff_leave l WHERE l.employee_id=d.employee_id AND l.day=d.work_date AND l.status IN ('PAID','UNPAID')) AND NOT EXISTS (
         SELECT 1 FROM attendances a WHERE a.employee_id = d.employee_id AND a.location_id = d.location_id
           AND a.punch_type = 'IN'
           AND a.punch_timestamp >= ((d.work_date::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC')
@@ -341,7 +444,8 @@ export class StaffRecordsService {
   async ownPayroll(actor: RequestUser) {
     const staff = await this.prisma.employee.findUnique({
       where: { userId: actor.userId },
-      select: { firstName: true, lastName: true, employeeCode: true, location: { select: { name: true } },
+      select: { firstName: true, lastName: true, employeeCode: true, location: { select: { name: true,company:{select:{currency:true}} } },
+        loans:{select:{id:true,amount:true,kind:true,status:true,repayments:{where:{status:'CONFIRMED'},select:{amount:true,paymentDate:true}}}},
         payroll: { orderBy: { period: 'desc' }, where: { paidAt: { not: null } }, select: payrollFields } },
     });
     return staff;
@@ -358,14 +462,16 @@ export class StaffRecordsService {
     this.checkPayrollAccess(actor);
     await this.employee(id, actor);
     const amount = new Prisma.Decimal(dto.amount);
-    const monthlyInstallment = new Prisma.Decimal(dto.monthlyInstallment);
+    if(dto.start) dates(dto.start,dto.start);
+    const monthlyInstallment = new Prisma.Decimal(dto.frequency==='MANUAL'?0:dto.monthlyInstallment);
+    if(dto.frequency && dto.frequency!=='MANUAL' && (!dto.start||monthlyInstallment.isZero())) throw new BadRequestException('Enter the first deduction date and installment');
     if (!amount.gt(0) || monthlyInstallment.gt(amount) || !dto.terms.trim()) {
-      throw new BadRequestException('Enter an issued amount, a monthly recovery up to that amount, and a reference or terms');
+      throw new BadRequestException('Enter an issued amount, an installment up to that amount, and a reference or terms');
     }
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM employees WHERE id = ${id} FOR UPDATE`;
       const loan = await tx.loan.create({
-        data: { employeeId: id, amount, monthlyInstallment: monthlyInstallment.isZero() ? null : monthlyInstallment, kind: dto.kind, terms: dto.terms.trim(),
+        data: { employeeId: id, amount, frequency:monthlyInstallment.isZero()?'MANUAL':dto.frequency??'MONTHLY',recoveryStart:dto.start?new Date(dto.start):null, monthlyInstallment: monthlyInstallment.isZero() ? null : monthlyInstallment, kind: dto.kind, terms: dto.terms.trim(),
           issueDate: new Date(), approvedByUserId: actor.userId },
       });
       await tx.auditEvent.create({ data: {
@@ -454,6 +560,11 @@ export class StaffRecordsService {
           SELECT id FROM employees WHERE id = ${id} AND location_id = ${staff.locationId} FOR UPDATE
         `;
         if (!workplace.length) throw new ConflictException('The employee workplace changed. Reload staff records.');
+        if(!correction && (await tx.paySetup.findUnique({where:{employeeId:id}}) ||
+          await tx.loan.findFirst({where:{employeeId:id,frequency:'WEEKLY',status:'ACTIVE'}})))
+          throw new ConflictException('Reopen Staff records to use the current payroll workflow');
+        if(!correction && (await tx.payrollRecord.findMany({where:{employeeId:id},select:{period:true}})).some(r=>overlaps(r.period,period+'-01',period+'-31')))
+          throw new ConflictException('Payroll overlaps another period');
         const draft = correction ? await this.releaseDraftRecoveries(tx, id, period, correction.payrollId, correction.expectedRevision) : null;
         const loans = await tx.loan.findMany({
           where: { employeeId: id, status: 'ACTIVE', OR: [

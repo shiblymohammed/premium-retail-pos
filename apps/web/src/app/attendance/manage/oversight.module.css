@@ -305,3 +305,4 @@
   .reportTable { overflow-x: auto; }
   .reportRowHead, .reportRow { min-width: 480px; }
 }
+.cell_leave { background:#a68fdf; }

@@ -126,3 +126,4 @@
 
 .breakActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .shiftMetrics { color: var(--retail-muted); line-height: 1.5; margin: 6px 0; font-size: .875rem; }
+.heat_leave { background:#a68fdf; }

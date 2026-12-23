@@ -33,7 +33,9 @@ export type PayrollRow = {
   attendanceBasis?: {
     overtimeMinutes: number; lateDays: number; absences: string[]; manualRecovery?: string;
     scheduledDates?: string[]; overtimeHourlyRate?: string; lateDayDeduction?: string; absentDayDeduction?: string;
-    revision?: string;
+    revision?: string; approvedAt?:string; minutes:number; hours:string; paid:string[]; unpaid:string[];
+    input:{account:string;bankDate:string;reference:string;note:string}; earnings:string; overpayment:string;
+    settings:{mode:string;rate:string};
   } | null;
   deductions: string; advanceRecovery: string; net: string; paidAt: string | null; paymentReference: string | null;
 };
@@ -49,6 +51,20 @@ const payFields = {
 } as const;
 
 export function payrollBreakdown(record: PayrollRow) {
+  const b=record.attendanceBasis;
+  if(b?.approvedAt){
+    const fmt=(v:string)=>money(v,record.currency);
+    const rows:Array<[string,string]>=[
+      [b.settings.mode==='FIXED'?'Weekly rate':'Hourly rate',fmt(b.settings.rate)],
+      ['Hours worked',(b.minutes/60).toFixed(2)],['Payable hours',b.hours],
+      ['Paid leave',String(b.paid.length)],['Unpaid leave',String(b.unpaid.length)],['Missed shifts',String(b.absences.length)],
+      ['Basic pay',fmt(record.base)],['Allowances',fmt(record.allowances)],['Bonus',fmt(record.bonus)],
+      ['Loan deductions',fmt(record.advanceRecovery)],['After loan deductions',fmt(b.earnings)],['Account Pay',fmt(b.input.account)]];
+    if(+b.input.account) rows.push(['Bank payment',b.input.bankDate+' · '+b.input.reference]);
+    if(+b.overpayment) rows.push(['Added to loan',fmt(b.overpayment)]);
+    if(b.input.note) rows.push(['Adjustment reason',b.input.note]);
+    return rows;
+  }
   const legacyRecovery = Number(record.attendanceBasis?.manualRecovery ?? 0);
   const rows: Array<[string, string]> = Object.entries(payFields).map(([field, label]) => {
     const key = field as keyof typeof payFields;

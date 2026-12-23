@@ -1,0 +1,38 @@
+import { Prisma } from '@prisma/client';
+import { calculate, defaults, installments, dates } from './pay-cycle';
+
+const input={from:'2026-01-05',to:'2026-01-11',account:'950',reference:'Bank',bankDate:'2026-01-10',
+  bonus:'0',allowances:'0',override:'',note:'',insufficient:'ASK'};
+function run(changes={},settings={},balance=1000,punches:unknown[]=[],leave:unknown[]=[]){
+  const tx={
+    payrollRecord:{findMany:async()=>[]},
+    dutyDay:{findMany:async()=>[5,6,7].map(day=>({workDate:new Date(Date.UTC(2026,0,day))}))},
+    staffLeave:{findMany:async()=>leave},
+    attendance:{findMany:async()=>punches},
+    loan:{findMany:async()=>[{id:'a',amount:new Prisma.Decimal(balance),monthlyInstallment:100,
+      frequency:'WEEKLY',recoveryStart:new Date(input.from),repayments:[]}]},
+  } as unknown as Prisma.TransactionClient;
+  return calculate(tx,'e','l','UTC',{...input,...changes},{...defaults,rate:'1000',...settings},()=> '2026-03-01');
+}
+it('keeps fixed pay, reserves Account Pay and requires an explicit shortfall choice',async()=>{
+  expect(await run()).toMatchObject({base:'1000.00',due:'100.00',issues:[expect.stringMatching(/partial/)]});
+  expect(await run({insufficient:'PARTIAL'})).toMatchObject({recovery:'50.00',net:'0.00',issues:[]});
+  expect(await run({insufficient:'SKIP'})).toMatchObject({recovery:'0.00',net:'50.00',issues:[]});
+  expect(await run({},{priority:'LOAN'})).toMatchObject({recovery:'100.00',net:'-50.00'});
+  expect(await run({},{},25)).toMatchObject({recovery:'25.00',net:'25.00'});
+});
+it('counts breaks, avoids double paying leave and flags missing punches',async()=>{
+  const punches=[{punchType:'IN',punchTimestamp:new Date('2026-01-05T09:00Z'),
+    breaks:[{startedAt:new Date('2026-01-05T12:00Z'),endedAt:new Date('2026-01-05T12:30Z')}]},
+    {punchType:'OUT',punchTimestamp:new Date('2026-01-05T17:00Z')}];
+  const leave=[{day:new Date(input.from),status:'PAID'},{day:new Date('2026-01-06'),status:'UNPAID'}];
+  expect(await run({account:'0'},{mode:'HOURLY',rate:'20'},1000,punches,leave)).toMatchObject({
+    base:'150.00',minutes:450,paid:[],unpaid:['2026-01-06'],absences:['2026-01-07']});
+  expect((await run({account:'0'},{},1000,punches.slice(0,1))).issues[0]).toMatch(/clock-out/);
+});
+it('counts weekly installments across periods and clamps month ends',()=>{
+  const days=dates('2026-02-01','2026-02-28');
+  expect(installments(days,'2026-01-31','WEEKLY')).toBe(4);
+  expect(installments(days,'2026-01-31','MONTHLY')).toBe(1);
+  expect(installments(days,'2026-01-31','MANUAL')).toBe(0);
+});

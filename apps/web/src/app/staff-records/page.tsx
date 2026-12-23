@@ -1,16 +1,18 @@
 'use client';
 
+import { PayCycle } from './pay-cycle';
 import { useAccess } from '@/lib/permissions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { getStoredSession } from '@/lib/auth';
 import { OutletStaffEditor } from './outlet-staff-editor';
 import { AdminModal } from '@/components/admin/admin-modal';
 import { Feedback } from '@/components/ui/feedback';
-import { money, payrollBreakdown, staffRequest, deactivateStaff, type PayrollRow } from './records-api';
+import { money, staffRequest, deactivateStaff, type PayrollRow } from './records-api';
 import styles from './records.module.css';
 
 type DirectoryEntry = { id: string; firstName: string; lastName: string; employeeCode: string; location: { name: string } };
 type Loan = {
+  frequency:string; recoveryStart:string|null;
   id: string; kind: string; amount: string; monthlyInstallment: string | null; outstanding: string;
   terms: string | null; status: string; collectible: string; scheduled: string | null;
   repayments: Array<{ id: string; amount: string; status: string; isPayrollDeduction: boolean; payrollId: string | null; payrollPeriod?: string | null; paymentReference?: string | null; paymentDate: string }>;
@@ -21,14 +23,7 @@ type Comparison = {
     role: string; daysPresent: number; late: number; overtimeMinutes: number; sales: string | null; shortages: string | null;
     bills: number | null; averageBill: string | null; returns: number | null; discounts: string | null }>;
 };
-const emptyLoan = { kind: 'LOAN', amount: '', monthlyInstallment: '0', terms: '' };
-const payrollInputs = { allowances: '0', bonus: '0', deductions: '0',
-  overtimeHourlyRate: '0', lateDayDeduction: '0', absentDayDeduction: '0' };
-const entryFields = {
-  base: 'Basic pay', allowances: 'Allowances', bonus: 'Bonus', deductions: 'Other deductions',
-  overtimeHourlyRate: 'Overtime hourly rate', lateDayDeduction: 'Deduction per late day', absentDayDeduction: 'Deduction per absent day',
-} as const;
-
+const emptyLoan = { kind: 'LOAN', frequency:'WEEKLY',start:'', amount: '', monthlyInstallment: '', terms: '' };
 type Profile = {
   staff: DirectoryEntry & {
     userId: string; designation: string | null; hireDate: string; phone: string | null; address: string | null; isActive: boolean;
@@ -68,17 +63,12 @@ export default function StaffRecordsPage() {
   const [month, setMonth] = useState('');
   const [loadedProfile, setProfile] = useState<Profile | null>(null);
   const profile = loadedProfile?.staff.id === selected ? loadedProfile : null;
-  const [inputs, setInputs] = useState({ base: '', ...payrollInputs });
-  const [editingPayroll, setEditingPayroll] = useState(false);
-  const [correctionReason, setCorrectionReason] = useState('');
-  const [schedule, setSchedule] = useState<string[]>([]);
   const [loan, setLoan] = useState(emptyLoan);
   const [addingLoan, setAddingLoan] = useState(false);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [comparisonError, setComparisonError] = useState('');
   const [order, setOrder] = useState<'late' | 'sales' | 'shortages'>('late');
-  const [reference, setReference] = useState('');
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -98,17 +88,9 @@ export default function StaffRecordsPage() {
   }, [reload]);
 
   useEffect(() => {
-    setInputs({ base: '', ...payrollInputs });
-  }, [selected, month]);
-
-  useEffect(() => {
     if (!selected || !month) return;
     const controller = new AbortController();
     setProfile(null);
-    setReference('');
-    setEditingPayroll(false);
-    setCorrectionReason('');
-    setSchedule([]);
     setAddingLoan(false);
     setCollection(null);
     setError('');
@@ -117,8 +99,6 @@ export default function StaffRecordsPage() {
       .then((result) => {
         if (controller.signal.aborted) return;
         setProfile(result);
-        setSchedule(result.roster?.completed ?? []);
-        setInputs((current) => ({ ...current, base: current.base || result.baseSalary || '' }));
       }).catch((error) => { if (!controller.signal.aborted) setError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -135,64 +115,13 @@ export default function StaffRecordsPage() {
     return () => controller.abort();
   }, [comparisonOpen, month, profile?.attendance]);
 
-  const payroll = profile?.payroll?.find((row) => row.period === month);
-  const draftRecoveries = payroll && !payroll.paidAt ? (profile?.loans ?? []).flatMap((loan) =>
-    loan.repayments.filter((payment) => payment.payrollId === payroll.id && payment.status === 'PENDING')
-      .map((payment) => ({ loan, payment }))) : [];
-
-  function editPayroll(record: PayrollRow) {
-    const basis = record.attendanceBasis;
-    setInputs({
-      base: record.base, allowances: record.allowances, bonus: record.bonus, deductions: record.deductions,
-      overtimeHourlyRate: basis?.overtimeHourlyRate ?? '0', lateDayDeduction: basis?.lateDayDeduction ?? '0',
-      absentDayDeduction: basis?.absentDayDeduction ?? '0',
-    });
-    setSchedule(basis?.scheduledDates ?? []);
-    setCorrectionReason('');
-    setError('');
-    setNotice('');
-    setEditingPayroll(true);
-  }
-
-  async function savePayroll(event: FormEvent, action: 'save' | 'pay') {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    const path = `/${selected}/payroll`;
-    const draft = editingPayroll ? payroll : undefined;
-    try {
-      if (action === 'pay' && payroll) {
-        await staffRequest(`${path}/${payroll.id}/pay`, undefined, { reference, expectedRevision: payroll.attendanceBasis?.revision ?? null });
-        setNotice('Payroll payment recorded.');
-      } else {
-        const details = { period: month, scheduledDates: schedule, ...inputs };
-        if (draft) {
-          await staffRequest(`${path}/${draft.id}`, undefined, {
-            ...details, reason: correctionReason, expectedRevision: draft.attendanceBasis?.revision ?? null,
-          }, 'PATCH');
-          setNotice('Payroll draft updated. Review the new amounts before recording payment.');
-        } else {
-          await staffRequest(path, undefined, details);
-          setNotice('Payroll draft created.');
-        }
-      }
-      setReload((previous) => previous + 1);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save payroll.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function saveLoan(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      await staffRequest(`/${selected}/loans`, undefined, loan);
+      await staffRequest(`/${selected}/loans`, undefined, {...loan,monthlyInstallment:loan.frequency==='MANUAL'?'0':loan.monthlyInstallment,start:loan.start||undefined});
       setLoan(emptyLoan);
       setAddingLoan(false);
       setReload((value) => value + 1);
@@ -251,7 +180,7 @@ export default function StaffRecordsPage() {
 
   return <main className={`app-page ${styles.page}`}>
     <header className={styles.top}>
-      <div><h1>Staff records</h1><p className={styles.muted}>Monthly activity at the employee’s assigned workplace.</p></div>
+      <div><h1>Staff records</h1><p className={styles.muted}>Review attendance, calculate pay and manage loans by employee.</p></div>
       {canMaintainOutlet && <button type="button" className="admin-primary" disabled={busy || !!editor} onClick={() => setEditor('new')}>Add outlet staff</button>}
     </header>
     <div className={`${styles.panel} ${styles.filters}`}>
@@ -264,7 +193,7 @@ export default function StaffRecordsPage() {
         </option>}
         {visibleEmployees.map((row) => <option key={row.id} value={row.id}>{row.firstName} {row.lastName} · {row.employeeCode} · {row.location.name}</option>)}
       </select></label>
-      <label>Month<input type="month" value={month} disabled={busy || !!editor} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label>
+      {activeView==='activity'&&<label>Month<input type="month" value={month} disabled={busy || !!editor} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label>}
       {canEdit && <button type="button" className="admin-secondary" disabled={busy || !!editor} onClick={() => setEditor('edit')}>Edit employee</button>}
       {canEdit && canEditAdmin && profile?.staff.isActive && <button type="button" className="admin-secondary" disabled={busy || !!editor} onClick={() => setArchiveOpen(true)}>Archive account</button>}
     </div>
@@ -320,9 +249,6 @@ export default function StaffRecordsPage() {
     {profile && (() => {
       const { staff, sales, drawers, attendance } = profile;
       const { currency, timezone } = staff.location.company;
-      const monthDates = Array.from({ length: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate() },
-        (_, index) => `${month}-${String(index + 1).padStart(2, '0')}`);
-      const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
       const access = Object.entries(staff.user.permissionOverrides ?? {}).map(([key, allow]) =>
         `${profile.permissionDefinitions?.[key] ?? key} (${allow ? 'allowed' : 'denied'})`);
       const defaults = profile.permissionDefaults;
@@ -362,62 +288,7 @@ export default function StaffRecordsPage() {
               <tr key={index}><td>{localTime(entry.closedAt)}</td><td>{money(entry.expectedCash, currency)}</td><td>{money(entry.countedCash, currency)}</td><td>{money(entry.difference, currency)}</td></tr>)}</tbody></table></div> : <p>No closed drawers for this month.</p>}
           </section>}
         </div>}
-        {activeView === 'payroll' && profile.payroll && <section className={styles.panel}>
-          <h2>{editingPayroll ? 'Edit payroll draft' : 'Payroll'}</h2>
-          {profile.roster && <section aria-label="Duty roster for payroll">
-            <strong>Duty roster · {month}</strong>
-            <p>Scheduled days ({profile.roster.dates.length}) · {profile.roster.dates.map(d => d.slice(-2)).join(', ') || 'None'}</p>
-            <p>Absent · Missed shifts ({profile.roster.missed.length}) · {profile.roster.missed.map(d => d.slice(-2)).join(', ') || 'None'}</p>
-            <p className={styles.muted}>Only past shifts without a clock-in appear as missed. Saved payroll keeps the dates reviewed when it was created.</p>
-          </section>}
-          {payroll && !editingPayroll ? <>
-            <dl className={styles.facts}>{[
-              ...payrollBreakdown(payroll),
-              ['Net pay', money(payroll.net, payroll.currency)],
-              ['Status', payroll.paidAt ? `Paid · ${payroll.paymentReference}` : 'Draft'],
-            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            {payroll.attendanceBasis && <p className={styles.muted}>{payroll.attendanceBasis.overtimeMinutes} overtime minutes · {payroll.attendanceBasis.lateDays} late days · {payroll.attendanceBasis.absences.length} absent scheduled days {payroll.attendanceBasis.absences.join(', ')}</p>}
-            {!!draftRecoveries.length && <section className={styles.recoveries}>
-              <h3>Deductions when paid</h3>
-              <div className={styles.scroll}>
-                <table>
-                  <thead><tr><th>Loan or advance</th><th>Payroll deduction</th><th>Balance after payment</th></tr></thead>
-                  <tbody>{draftRecoveries.map(({ loan, payment }) => <tr key={payment.id}>
-                    <td>{loan.kind === 'ADVANCE' ? 'Advance' : 'Loan'}{loan.terms && <small>{loan.terms}</small>}</td>
-                    <td>{money(payment.amount, payroll.currency)}</td>
-                    <td>{money(Number(loan.outstanding) - Number(payment.amount), payroll.currency)}</td>
-                  </tr>)}</tbody>
-                </table>
-              </div>
-            </section>}
-            {profile.canManagePayroll && !payroll.paidAt && <form className={styles.fields} onSubmit={(e) => void savePayroll(e, 'pay')}>
-              <label>Payment reference<input required maxLength={120} value={reference} onChange={(e) => setReference(e.target.value)} /></label>
-              <button type="button" className="admin-secondary" disabled={busy} onClick={() => editPayroll(payroll)}>Edit draft</button>
-              <button className="admin-primary" disabled={busy}>Record payment</button>
-            </form>}
-          </> : profile.canManagePayroll ? <form className={styles.fields} onSubmit={(e) => void savePayroll(e, 'save')}>
-            {Object.entries(entryFields).map(([key, label]) => {
-              const field = key as keyof typeof entryFields;
-              return <label key={field}>{label}<input required type="number" min="0" max="9999999999.99" step="0.01"
-                value={inputs[field]} onChange={(e) => setInputs((previous) => ({ ...previous, [field]: e.target.value }))} /></label>;
-            })}
-            <fieldset className={styles.schedule}>
-              <legend>Scheduled work dates for absence deductions</legend>
-              <p className={styles.muted}>New drafts start with past roster dates selected. Uncheck approved leave and holidays before applying any deduction.</p>
-              {profile.roster && <button type="button" className="admin-secondary" onClick={() => setSchedule(profile.roster?.completed ?? [])}>Use current roster</button>}
-              <div>{monthDates.filter((date) => date < today && date >= staff.hireDate.slice(0, 10)).map((date) =>
-                <label key={date}><input type="checkbox" checked={schedule.includes(date)} aria-label={date}
-                  onChange={(event) => setSchedule((previous) => event.target.checked ? [...previous, date] : previous.filter((day) => day !== date))} />{date.slice(-2)}</label>)}</div>
-            </fieldset>
-            {editingPayroll ? <>
-              <p className={styles.payrollHelp}>Saving recalculates attendance adjustments and reserved loan deductions.</p>
-              <label className={styles.correctionReason}>Reason for correction<input required maxLength={500}
-                value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} /></label>
-              <button type="button" className="admin-secondary" disabled={busy} onClick={() => { setEditingPayroll(false); setError(''); }}>Cancel edit</button>
-            </> : <p className={styles.payrollHelp}>Payroll uses recorded overtime and late arrivals with the rates entered here. To recover an advance or loan, queue a collection in Loans &amp; advances or set a monthly recovery on the loan.</p>}
-            <button className="admin-primary" disabled={busy}>{editingPayroll ? 'Save draft' : 'Create payroll record'}</button>
-          </form> : <p>No payroll record for this month.</p>}
-        </section>}
+        {activeView === 'payroll' && profile.payroll && <PayCycle key={selected} id={selected} currency={currency} records={profile.payroll} loans={profile.loans??[]} admin={actor?.role==='SUPER_ADMIN'} manage={!!profile.canManagePayroll} reload={()=>setReload(v=>v+1)}/>}
         {activeView === 'loans' && profile.loans && <section className={styles.panel}>
           <div className={styles.top}><h2>Loans and advances</h2>
             {profile.canManagePayroll && <button type="button" className="admin-secondary" onClick={() => { setAddingLoan(!addingLoan); setLoan(emptyLoan); }}>
@@ -429,8 +300,12 @@ export default function StaffRecordsPage() {
               <option value="LOAN">Loan</option><option value="ADVANCE">Advance</option></select></label>
             <label>Issued amount<input required type="number" min="0.01" max="9999999999.99" step="0.01" value={loan.amount}
               onChange={(event) => setLoan((current) => ({ ...current, amount: event.target.value }))} /></label>
-            <label>Monthly recovery (0 for manual only)<input required type="number" min="0" max={loan.amount || '9999999999.99'} step="0.01" value={loan.monthlyInstallment}
-              onChange={(event) => setLoan((current) => ({ ...current, monthlyInstallment: event.target.value }))} /></label>
+            <label>Recovery<select value={loan.frequency} onChange={e=>setLoan({...loan,frequency:e.target.value})}>
+              <option value="WEEKLY">Weekly</option><option value="MONTHLY">Monthly</option><option value="MANUAL">Manual only</option></select></label>
+            {loan.frequency!=='MANUAL'&&<>
+              <label>First deduction<input required type="date" value={loan.start} onChange={e=>setLoan({...loan,start:e.target.value})}/></label>
+              <label>Installment<input required type="number" min="0.01" max={loan.amount} step=".01" value={loan.monthlyInstallment} onChange={e=>setLoan({...loan,monthlyInstallment:e.target.value})}/></label>
+            </>}
             <label>Payment reference or terms<input required maxLength={500} value={loan.terms}
               onChange={(event) => setLoan((current) => ({ ...current, terms: event.target.value }))} /></label>
             <button className="admin-primary" disabled={busy}>Record loan or advance</button>
@@ -446,15 +321,31 @@ export default function StaffRecordsPage() {
               onChange={(event) => setCollection({ ...collection, id: crypto.randomUUID(), amount: event.target.value })} /></label>
             {collection.method === 'MANUAL' && <label>Payment reference<input required maxLength={120} disabled={busy} value={collection.reference}
               onChange={(event) => setCollection({ ...collection, id: crypto.randomUUID(), reference: event.target.value })} /></label>}
-            {collection.method === 'NEXT_PAYROLL' && <p className={styles.muted}>Applies to the next payroll you create with enough net pay. The balance changes when payroll is marked paid.</p>}
+            {collection.method === 'NEXT_PAYROLL' && <p className={styles.muted}>This replaces the scheduled installment for the next payroll. Approval updates the balance.</p>}
             <button type="button" className="admin-secondary" disabled={busy} onClick={() => setCollection(null)}>Cancel</button>
             <button className="admin-primary" disabled={busy}>{collection.method === 'MANUAL' ? 'Record repayment' : 'Queue deduction'}</button>
           </form>}
           {profile.loans.length ? <div className={styles.scroll} role="region" aria-label="Loans and advances ledger" tabIndex={0}>
-            <table><thead><tr><th>Type</th><th>Issued</th><th>Monthly recovery</th><th>Outstanding</th><th>Status</th><th>Reference or terms</th><th>Collections</th></tr></thead>
+            <table><thead><tr><th>Type</th><th>Loan total</th><th>Recovery</th><th>Outstanding</th><th>Status</th><th>Reference or terms</th><th>Collections</th></tr></thead>
               <tbody>{profile.loans.map((record) => <tr key={record.id}>
                 <td>{record.kind === 'ADVANCE' ? 'Advance' : 'Loan'}</td><td>{money(record.amount, currency)}</td>
-                <td>{record.monthlyInstallment ? money(record.monthlyInstallment, currency) : '—'}</td>
+                <td>{record.monthlyInstallment ? money(record.monthlyInstallment,currency)+' · '+record.frequency.toLowerCase() : 'Manual'}
+                  {record.recoveryStart&&record.monthlyInstallment&&<small>From {record.recoveryStart.slice(0,10)}</small>}
+                  {profile.canManagePayroll&&record.status==='ACTIVE'&&<details><summary>Edit schedule</summary>
+                    <form className={styles.fields} onSubmit={async e=>{
+                      e.preventDefault(); const form=new FormData(e.currentTarget);
+                      setBusy(true);setError('');
+                      try{await staffRequest('/'+selected+'/loans/'+record.id+'/schedule',undefined,{frequency:form.get('frequency'),amount:form.get('frequency')==='MANUAL'?'0':form.get('amount'),start:form.get('start')});
+                        setReload(v=>v+1);setNotice('Recovery updated. Recalculate any open payroll draft.')}
+                      catch(err){setError((err as Error).message)}finally{setBusy(false)}
+                    }}>
+                      <label>Frequency<select name="frequency" defaultValue={record.monthlyInstallment?record.frequency:'MANUAL'}><option value="WEEKLY">Weekly</option><option value="MONTHLY">Monthly</option><option value="MANUAL">Pause · manual only</option></select></label>
+                      <label>Installment<input name="amount" type="number" min="0" step=".01" defaultValue={record.monthlyInstallment??'0'}/></label>
+                      <label>First deduction<input name="start" type="date" required defaultValue={record.recoveryStart?.slice(0,10)??new Date().toISOString().slice(0,10)}/></label>
+                      <button className="admin-primary" disabled={busy}>Save schedule</button>
+                    </form>
+                  </details>}
+                </td>
                 <td>{money(record.outstanding, currency)}</td><td>{record.status.replaceAll('_', ' ')}</td><td>{record.terms || '—'}</td>
                 <td><div className={styles.collectionActions}>
                   {record.repayments.length > 0 && <details><summary>{record.repayments.length} collection{record.repayments.length === 1 ? '' : 's'}</summary>

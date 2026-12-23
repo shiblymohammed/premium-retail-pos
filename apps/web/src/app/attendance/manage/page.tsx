@@ -1,4 +1,5 @@
 'use client';
+import {LeavePanel} from '../leave';
 
 import { useAccess } from '@/lib/permissions';
 import { InfoHint } from '@/components/ui/info-hint';
@@ -48,7 +49,7 @@ async function attendanceRequest<T>(route: string, signal?: AbortSignal, body?: 
 }
 
 type ReportEntry = {
-  scheduled: boolean; missed: boolean;
+  scheduled: boolean; leave?:boolean; missed: boolean;
   date: string; clockInAt: string | null; clockOutAt: string | null;
   targetStartTime: string | null; isLate: boolean; workMinutes: number; breakMinutes?: number; overtimeMinutes?: number; earlyMinutes?: number;
 };
@@ -63,7 +64,7 @@ type Location = { id: string; name: string; type: string };
 
 type AttendanceRow = {
   employee: { id: string; name: string; employeeCode: string };
-  scheduled: boolean;
+  scheduled: boolean; leave?:boolean;
   status: 'NOT_STARTED' | 'WORKING' | 'COMPLETED';
   workMinutes?: number;
   breakMinutes?: number;
@@ -93,7 +94,7 @@ type LocationDay = {
 type PunchEdit = { id: string; type: 'IN' | 'OUT'; value: string; employeeName: string };
 
 /** One calendar day of attendance for one employee. */
-type DayStatus = 'ontime' | 'late' | 'absent' | 'off' | 'pending' | 'future';
+type DayStatus = 'ontime' | 'late' | 'absent' | 'leave' | 'off' | 'pending' | 'future';
 type DayRecord = {
   date: string; // YYYY-MM-DD
   scheduled?: boolean;
@@ -144,7 +145,7 @@ const initials = (name: string) => name.split(' ').map((w) => w[0]).join('').sli
 
 /** Today's record from a live attendance row. */
 function recordFromLive(row: AttendanceRow | undefined, today: string, targetMin: number | null, timezone: string): DayRecord {
-  if (!row || !row.clockInAt) return { date: today, scheduled: row?.scheduled, status: row?.scheduled ? 'pending' : 'off', inMin: null, outMin: null, workMin: 0, lateBy: 0 };
+  if (!row || !row.clockInAt) return { date: today, scheduled: row?.scheduled, status: row?.leave?'leave':row?.scheduled ? 'pending' : 'off', inMin: null, outMin: null, workMin: 0, lateBy: 0 };
   const inMin = minutesOf(row.clockInAt, timezone);
   const outMin = minutesOf(row.clockOutAt, timezone);
   const endMs = row.clockOutAt ? new Date(row.clockOutAt).getTime() : Date.now();
@@ -185,7 +186,7 @@ type Filter = 'all' | 'ontime' | 'late' | 'missing';
 type ReportPeriod = 'daily' | 'weekly' | 'monthly';
 
 const STATUS_LABEL: Record<DayStatus, string> = {
-  ontime: 'On time', late: 'Late', absent: 'Missed duty', off: 'Not rostered', pending: 'Not clocked in', future: '',
+  ontime: 'On time', late: 'Late', leave:'Approved leave', absent: 'Missed duty', off: 'Not rostered', pending: 'Not clocked in', future: '',
 };
 
 export default function AttendanceManagerPage() {
@@ -344,7 +345,7 @@ export default function AttendanceManagerPage() {
       const inMin = minutesOf(entry.clockInAt, day.timezone);
       const target = hhmmToMin(entry.targetStartTime);
       return {
-        date: entry.date, scheduled: entry.scheduled, status: entry.missed ? 'absent' : !entry.clockInAt ? 'pending' : entry.isLate ? 'late' : 'ontime',
+        date: entry.date, scheduled: entry.scheduled, status: entry.leave?'leave':entry.missed ? 'absent' : !entry.clockInAt ? 'pending' : entry.isLate ? 'late' : 'ontime',
         inMin, outMin: minutesOf(entry.clockOutAt, day.timezone), workMin: entry.workMinutes, breakMin: entry.breakMinutes, earlyMin: entry.earlyMinutes, overtimeMin: entry.overtimeMinutes,
         lateBy: entry.isLate && target !== null && inMin !== null ? Math.max(1, inMin - target) : 0,
       };
@@ -456,6 +457,7 @@ export default function AttendanceManagerPage() {
   const statusPill = (rec: DayRecord, live: AttendanceRow | null) => {
     if (rec.status === 'late') return <span className={`${styles.pill} ${styles.pillLate}`}><i />Late · {rec.lateBy}m</span>;
     if (rec.status === 'ontime') return <span className={`${styles.pill} ${styles.pillOk}`}><i />On time</span>;
+    if (rec.status === 'leave') return <span className={styles.pill}>Approved leave</span>;
     if (rec.status === 'absent') return <span className={`${styles.pill} ${styles.pillAbsent}`}><i />Missed duty</span>;
     if (rec.status === 'off') return <span className={`${styles.pill} ${styles.pillOff}`}><i />Not rostered</span>;
     if (rec.status === 'pending') return <span className={`${styles.pill} ${styles.pillPending}`}><i />{live ? 'Not clocked in' : 'No record'}</span>;
@@ -524,6 +526,7 @@ export default function AttendanceManagerPage() {
       {notice && <Feedback tone="success" onDismiss={() => setNotice('')}>{notice}</Feedback>}
 
       {/* ---------- Summary cards ---------- */}
+      <LeavePanel team key={location.id} locationId={location.id} onChange={()=>setRevision(v=>v+1)}/>
       <section className={styles.summaryGrid} aria-label="Attendance summary">
         <article className={`${styles.summaryCard} ${styles.cardGreen}`}>
           <div className={styles.summaryTop}><span>Present</span><i><Icon name="users" size={16} /></i></div>

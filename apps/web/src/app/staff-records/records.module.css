@@ -43,3 +43,18 @@
 .recoveries td small { display: block; }
 .payrollHelp { flex-basis: 100%; color: var(--retail-muted); }
 .correctionReason { flex: 1 1 240px; }
+
+.tiles {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
+.tiles article {padding:18px;display:grid;gap:8px;border-radius:16px;border:1px solid var(--retail-edge);background:color-mix(in srgb,#9982e4 12%,var(--retail-card));font-size:13px}
+.tiles article:nth-child(2){background:color-mix(in srgb,#ffb667 14%,var(--retail-card))}
+.tiles article:last-child{background:color-mix(in srgb,#58c697 14%,var(--retail-card))}
+.tiles strong{font-size:22px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.period {border-top:1px solid var(--retail-edge);padding:12px 0;overflow-wrap:anywhere}
+.panel summary{font-weight:650;cursor:pointer;padding:6px 0}
+.period[open] summary,.period dl {margin-bottom:14px}
+.leave {margin:12px 0;display:block}
+.leave > summary {display:flex;align-items:center;gap:10px}
+.leave > summary::after{content:'Show';margin-left:auto;color:var(--retail-muted);font-size:13px}
+.leave[open] > summary::after{content:'Hide'}
+.leave form{margin:16px 0}
+.leave p{margin:6px 0;overflow-wrap:anywhere}

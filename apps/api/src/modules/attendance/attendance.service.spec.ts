@@ -21,6 +21,7 @@ describe('AttendanceService basic daily punches', () => {
     };
     const prisma = {
       employee: { findUnique: jest.fn().mockResolvedValue(employee) },
+      staffLeave: { findMany: jest.fn().mockResolvedValue([]) },
       dutyDay: { findMany: jest.fn().mockResolvedValue([]) },
       attendance: tx.attendance,
       $transaction: jest.fn((work: (client: typeof tx) => unknown) => work(tx)),

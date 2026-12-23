@@ -1,4 +1,5 @@
 'use client';
+import {LeavePanel} from '../attendance/leave';
 
 import { useEffect, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Check, Users } from 'lucide-react';
@@ -48,6 +49,7 @@ function Roster({token, managed=false}: {token:string; managed?:boolean}) {
   return <main className={'app-page '+styles.page}>
     <h1>Duty roster</h1>
     <p>{team ? 'Select a day to assign or remove duty. Changes save immediately.' : 'Check your upcoming duty days by week.'}</p>
+    {managed&&team?<LeavePanel key="team" team/>:own&&<LeavePanel key="mine"/>}
     <div className={styles.toolbar}>
       {managed && <div className={styles.tabs}>
         <button aria-pressed={team} onClick={()=>setTeam(true)}><Users size={17}/>Team roster</button>

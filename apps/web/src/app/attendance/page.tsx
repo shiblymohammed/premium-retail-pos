@@ -1,4 +1,5 @@
 'use client';
+import {LeavePanel} from './leave';
 
 import { ConfirmAction } from '@/components/ui/confirm-action';
 import { InfoHint } from '@/components/ui/info-hint';
@@ -40,7 +41,7 @@ type Today = {
 
 type HistoryDay = {
   date: string;
-  status: 'present' | 'late' | 'absent' | 'off' | 'future';
+  status: 'present' | 'late' | 'absent' | 'leave' | 'off' | 'future';
   clockIn: string;
   clockOut: string;
   hours: string;
@@ -51,7 +52,7 @@ type HistoryDay = {
 };
 
 const HISTORY_LABEL: Record<HistoryDay['status'], string> = {
-  present: 'On time', late: 'Late arrival', absent: 'Missed duty · review', off: 'No punch recorded', future: 'Not yet',
+  present: 'On time', late: 'Late arrival', leave:'Approved leave', absent: 'Missed duty · review', off: 'No punch recorded', future: 'Not yet',
 };
 
 function pad(value: number) { return String(value).padStart(2, '0'); }
@@ -306,6 +307,7 @@ export default function AttendancePage() {
           <div className={styles.headingMeta}><span className={styles.locationPin}><MapPin size="1em" className="inline-icon" aria-hidden="true" /></span><span><strong>{today.location.name}</strong><small>{longDate}</small></span></div>
         </header>
 
+        <LeavePanel/>
         <section className={styles.summaryGrid} aria-label="Attendance summary">
           <article className={styles.summaryCard}><span className={styles.summaryIcon}><Clock size="1em" className="inline-icon" aria-hidden="true" /></span><div><small>SHIFT STATUS</small><strong className={statusClass}>{statusLabel}</strong></div><i className={today.status === 'WORKING' ? styles.statusIndicatorLive : ''} /></article>
           <article className={styles.summaryCard}><span className={styles.summaryIcon}><ArrowUpRight size="1em" className="inline-icon" aria-hidden="true" /></span><div><small>TARGET START</small><strong>{today.targetStartTime || 'Not set'}</strong><em>{clockIn?.isLate ? 'Late arrival recorded' : 'Store schedule'}</em></div></article>

@@ -288,6 +288,7 @@ model Location {
 
 /// Employee profile linked 1:1 to a User account
 model Employee {
+  leaveDays StaffLeave[]
   duties DutyDay[]
   id            String   @id @default(uuid())
   userId        String   @unique @map("user_id")
@@ -931,6 +932,8 @@ model Attendance {
 /// Employee loan/advance record
 /// Invariant 12: Balance = Issued - Confirmed Repayments
 model Loan {
+  frequency String @default("MONTHLY")
+  recoveryStart DateTime? @db.Date @map("recovery_start")
   id               String     @id @default(uuid())
   employeeId       String     @map("employee_id")
   amount           Decimal    @db.Decimal(12, 2)
@@ -1165,4 +1168,25 @@ model DutyDay {
   @@id([employeeId, workDate])
   @@index([locationId, workDate])
   @@map("duty_days")
+}
+
+model PaySetup {
+  employeeId String @id @map("employee_id")
+  settings Json
+  draft Json?
+  @@map("pay_setup")
+}
+
+model StaffLeave {
+  id String @id @default(uuid())
+  employeeId String @map("employee_id")
+  locationId String @map("location_id")
+  day DateTime @db.Date
+  reason String
+  status String @default("PENDING")
+  reviewedBy String? @map("reviewed_by")
+  reviewedAt DateTime? @map("reviewed_at")
+  employee Employee @relation(fields:[employeeId],references:[id])
+  @@index([locationId,day])
+  @@map("staff_leave")
 }

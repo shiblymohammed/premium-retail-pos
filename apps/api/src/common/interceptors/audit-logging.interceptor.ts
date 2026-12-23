@@ -32,7 +32,7 @@ export class AuditLoggingInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const safeBody = context.getClass().name === 'StaffRecordsController' && context.getHandler().name === 'payroll'
+    const safeBody = context.getClass().name === 'StaffRecordsController'
       ? { period: request.body?.period }
       : redactSensitiveValues(request.body);
     return next.handle().pipe(

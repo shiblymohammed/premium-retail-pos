@@ -1,3 +1,4 @@
+import {PaySettings,RunInput,Approval,LeaveInput,Decision,Schedule} from './pay-cycle';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -34,6 +35,8 @@ class PayrollCorrectionDto extends PayrollDto {
 }
 
 export class PayrollLoanDto {
+  @IsOptional() @IsIn(['WEEKLY','MONTHLY','MANUAL']) frequency?:string;
+  @IsOptional() @IsString() start?:string;
   @IsIn(['LOAN', 'ADVANCE']) kind: 'LOAN' | 'ADVANCE';
   @Matches(MONEY) amount: string;
   @Matches(MONEY) monthlyInstallment: string;
@@ -59,6 +62,49 @@ class PayrollPaymentDto {
 @UseGuards(AuthGuard('jwt'), RolesGuard)
 export class StaffRecordsController {
   constructor(private readonly staff: StaffRecordsService) {}
+
+
+  @Get('leave/list')
+  async leave(@CurrentUser() a:RequestUser,@Query('team') team:string){return {data:await this.staff.leave(a,team==='yes')};}
+  @Post('leave/request')
+  async request(@CurrentUser() a:RequestUser,@Body() body:LeaveInput){return {data:await this.staff.leave(a,false,body)};}
+  @Post('leave/:leaveId/decision')
+  async decide(@CurrentUser() a:RequestUser,@Param('leaveId') id:string,@Body() body:Decision){return {data:await this.staff.leave(a,true,undefined,{id,status:body.status})};}
+
+  @Get(':id/cycle')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async cycle(@CurrentUser() a:RequestUser,@Param('id') id:string){
+    return {data:await this.staff.cycle(id,a)};
+  }
+
+  @Post(':id/settings')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async settings(@CurrentUser() a:RequestUser,@Param('id') id:string,@Body() body:PaySettings){
+    return {data:await this.staff.cycle(id,a,body)};
+  }
+
+  @Post(':id/draft')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async draft(@CurrentUser() a:RequestUser,@Param('id') id:string,@Body() body:RunInput){
+    return {data:await this.staff.cycle(id,a,body)};
+  }
+
+  @Post(':id/approve')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async approve(@CurrentUser() a:RequestUser,@Param('id') id:string,@Body() body:Approval){
+    return {data:await this.staff.cycle(id,a,body)};
+  }
+
+  @Post(':id/loans/:loanId/schedule')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async schedule(@CurrentUser() a:RequestUser,@Param('id') id:string,@Body() body:Schedule,@Param('loanId') loanId:string){
+    return {data:await this.staff.schedule(id,loanId,body,a)};
+  }
 
   @Get()
   async directory(@CurrentUser() actor: RequestUser) {
