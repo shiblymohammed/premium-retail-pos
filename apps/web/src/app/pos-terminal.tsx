@@ -332,6 +332,10 @@ export default function PosTerminal() {
   const [controlError, setControlError] = useState('');
   const [controlNotice, setControlNotice] = useState('');
   const [lineDiscounts, setLineDiscounts] = useState<Record<string, string>>({});
+  const [percentage, setPercentage] = useState(false);
+  useEffect(() => {
+    if (!cart.length) { setPercentage(false); setLineDiscounts({}); setBillDiscount(''); }
+  }, [cart.length]);
   const [billDiscount, setBillDiscount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'ONLINE'>('CASH');
   const [cashTendered, setCashTendered] = useState('');
@@ -396,22 +400,27 @@ export default function PosTerminal() {
     let grossCents = 0;
     let lineDiscountCents = 0;
     let requestedDiscount = 0;
+    let invalid = false;
     for (const line of cart) {
       const lineGross = Math.round(line.sellingPrice * 100) * baseQuantity(line);
-      const discount = lineGross * Math.round(parsePercent(lineDiscounts[cartKey(line)] || '') * 100) / 10000;
+      const value = lineDiscounts[cartKey(line)] || '';
+      const discount = percentage ? lineGross * Math.round(parsePercent(value) * 100) / 10000 : Math.round(Number(value)*100);
+      if (discount > lineGross) invalid = true;
       grossCents += lineGross;
       requestedDiscount += discount;
       lineDiscountCents += Math.round(discount);
     }
     const billRate = Math.round(parsePercent(billDiscount) * 100) / 10000;
-    const discountCents = lineDiscountCents + Math.round((grossCents - lineDiscountCents) * billRate);
+    const billCents = percentage ? grossCents * billRate : Math.round(Number(billDiscount)*100);
+    const discountCents = lineDiscountCents + Math.round(billCents);
     return {
       gross: grossCents / 100,
       discount: discountCents / 100,
       net: Math.max(0, grossCents - discountCents) / 100,
-      percent: grossCents ? (requestedDiscount / grossCents + billRate) * 100 : 0,
+      invalid: invalid || discountCents > grossCents,
+      percent: grossCents ? (requestedDiscount + billCents) / grossCents * 100 : 0,
     };
-  }, [billDiscount, cart, lineDiscounts]);
+  }, [billDiscount, cart, lineDiscounts, percentage]);
   const quantitiesByVariant = useMemo(() => {
     const totals = new Map<string, number>();
     for (const line of cart) totals.set(line.variantId, (totals.get(line.variantId) ?? 0) + baseQuantity(line));
@@ -426,7 +435,7 @@ export default function PosTerminal() {
   const drawerBlocksCheckout = terminal?.location.requireCheckoutDrawer && !cashDrawerId && !saleRetryPending;
   const auditBlocksCheckout = Boolean(terminal?.location.isAuditLocked && !saleRetryPending);
   const checkoutDisabled = auditBlocksCheckout || busy || !!removingVariantId || drawerBlocksCheckout || cart.length === 0 || cart.some((line) => !baseQuantity(line))
-    || stockBlocksCheckout || (!saleRetryPending && saleTotals.percent > discountLimit + 0.000001);
+    || stockBlocksCheckout || saleTotals.invalid || (!saleRetryPending && saleTotals.percent > discountLimit + 0.000001);
   const [cashPreferences, setCashPreferences] = useState<Partial<UserPreferences>>({});
   const cashAmount = Number(cashTendered);
   const validateCashTender = paymentMethod === 'CASH' && !saleRetryPending;
@@ -556,9 +565,10 @@ export default function PosTerminal() {
       const quoteBody: Record<string, unknown> = { lines: savedBody.lines };
       if (savedBody.locationId) quoteBody.locationId = savedBody.locationId;
       if (!removeDiscounts && savedBody.billDiscountPercent !== undefined) quoteBody.billDiscountPercent = savedBody.billDiscountPercent;
+      if (!removeDiscounts && savedBody.billDiscountAmount !== undefined) quoteBody.billDiscountAmount = savedBody.billDiscountAmount;
       if (removeDiscounts) {
         quoteBody.lines = savedBody.lines.map((line: Record<string, unknown>) => {
-          const { discountPercent: _discountPercent, ...withoutDiscount } = line;
+          const { discountPercent: _discountPercent, discountAmount: _discountAmount, ...withoutDiscount } = line;
           return withoutDiscount;
         });
       }
@@ -589,6 +599,8 @@ export default function PosTerminal() {
     body.lines = quote.body.lines;
     if (quote.body.billDiscountPercent !== undefined) body.billDiscountPercent = quote.body.billDiscountPercent;
     else delete body.billDiscountPercent;
+    if (quote.body.billDiscountAmount !== undefined) body.billDiscountAmount = quote.body.billDiscountAmount;
+    else delete body.billDiscountAmount;
     body.paymentAmount = Number(quote.netTotal);
     if (body.paymentMethod === 'CASH') {
       const tendered = Number(offlineCashTendered[sale.idempotencyKey] || 0);
@@ -1055,8 +1067,8 @@ export default function PosTerminal() {
     try {
       if (!pendingSaleRef.current) {
         const enteredDiscounts = [...Object.values(lineDiscounts), billDiscount].filter((value) => value !== '');
-        if (enteredDiscounts.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100 || Math.abs(Math.round(Number(value) * 100) - Number(value) * 100) > 0.000001)) {
-          throw new Error('Discounts must be valid percentages with up to two decimal places.');
+        if (saleTotals.invalid || enteredDiscounts.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0 || (percentage && Number(value) > 100) || Math.abs(Math.round(Number(value) * 100) - Number(value) * 100) > 0.000001)) {
+          throw new Error('Check the discount value and enter up to two decimal places.');
         }
         const body: Record<string, unknown> = {
           ...(checkoutRole !== 'CASHIER' && terminal ? { locationId: terminal.location.id } : {}),
@@ -1064,12 +1076,12 @@ export default function PosTerminal() {
             variantId: line.variantId,
             quantity: line.quantity,
             enteredUnit: line.unit,
-            ...(Number(lineDiscounts[cartKey(line)] || 0) > 0 ? { discountPercent: Number(lineDiscounts[cartKey(line)]) } : {}),
+            ...(Number(lineDiscounts[cartKey(line)] || 0) > 0 ? { [percentage ? 'discountPercent' : 'discountAmount']: Number(lineDiscounts[cartKey(line)]) } : {}),
           })),
           ...(cashDrawerId ? { cashDrawerId } : {}),
           paymentMethod,
           paymentAmount: Number(saleTotals.net.toFixed(2)),
-          ...(Number(billDiscount || 0) > 0 ? { billDiscountPercent: Number(billDiscount) } : {}),
+          ...(Number(billDiscount || 0) > 0 ? { [percentage ? 'billDiscountPercent' : 'billDiscountAmount']: Number(billDiscount) } : {}),
           ...(paymentMethod === 'CASH' ? { cashTenderedAmount: cashAmount } : {}),
           ...(paymentMethod !== 'CASH' && transactionReference.trim() ? { transactionReference: transactionReference.trim() } : {}),
         };
@@ -1447,6 +1459,13 @@ export default function PosTerminal() {
               <small>{terminal.location.name}</small>
             </div>
             {cart.length > 0 && <div className="basket-heading-actions">
+              <select aria-label="Discount type" className="admin-secondary" value={percentage ? 'percent' : 'amount'}
+                disabled={busy || saleRetryPending} onChange={e => {
+                  setPercentage(e.target.value === 'percent'); setBillDiscount(''); setLineDiscounts({});
+                }}>
+                <option value="amount">Discount · {terminal.location.currency}</option>
+                <option value="percent">Discount · %</option>
+              </select>
               <span className="item-count">{cart.length} {cart.length === 1 ? 'line' : 'lines'}</span>
               <button ref={clearBasketButton} className="clear-basket-button" disabled={checkoutDisabledForClear}
                 onClick={() => setClearBasketOpen(true)}>Clear basket</button>
@@ -1496,8 +1515,8 @@ export default function PosTerminal() {
                               value={line.quantity} onChange={(event) => setQuantity(key, event.target.value)} />
                           </label>
                           <label>
-                            Line discount (%)
-                            <input type="number" min="0" max="100" step="0.01" value={lineDiscounts[cartKey(line)] || ''}
+                            Line discount ({percentage ? '%' : terminal.location.currency})
+                            <input type="number" min="0" max={percentage ? 100 : line.sellingPrice * baseQuantity(line)} step="0.01" value={lineDiscounts[cartKey(line)] || ''}
                               disabled={busy || saleRetryPending || Number(billDiscount || 0) > 0}
                               onChange={(event) => setLineDiscounts((current) => ({ ...current, [key]: event.target.value }))} />
                           </label>
@@ -1530,13 +1549,13 @@ export default function PosTerminal() {
                 <div className="sale-net"><span>Total due</span><strong>{formatMoney(saleTotals.net)}</strong></div>
               </div>
               {cart.length > 0 && <label className="discount-input bill-discount-input">
-                Bill discount (%)
-                <input type="number" min="0" max="100" step="0.01" value={billDiscount}
+                Bill discount ({percentage ? '%' : terminal.location.currency})
+                <input type="number" min="0" max={percentage ? 100 : saleTotals.gross} step="0.01" value={billDiscount}
                   disabled={saleRetryPending || Object.values(lineDiscounts).some((value) => Number(value) > 0)}
                   onChange={(event) => setBillDiscount(event.target.value)} />
                 <small>Limit {discountLimit.toFixed(2)}%</small>
               </label>}
-              {saleTotals.percent > discountLimit + 0.000001 && <p className="discount-warning">Discount exceeds your assigned limit.</p>}
+              {saleTotals.invalid ? <p className="discount-warning">Discount exceeds the price.</p> : saleTotals.percent > discountLimit + 0.000001 && <p className="discount-warning">Discount exceeds your assigned limit.</p>}
               {auditBlocksCheckout && <p className="basket-stock-warning" role="status">Checkout is paused while this store’s stock count is open.</p>}
               {stockBlocksCheckout && <p className="basket-stock-warning" role="status">Reduce the flagged quantities or restock to continue.</p>}
               {drawerBlocksCheckout && <div className="checkout-drawer-required">

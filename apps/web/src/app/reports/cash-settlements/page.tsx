@@ -23,6 +23,8 @@ type Settlement = {
   period: string;
   closedAt: string;
   openingCash: string;
+  openingCashPlaced: boolean | null;
+  cashBreakdown: { denomination: number; count: number }[] | null;
   expectedCash: string;
   countedCash: string;
   expectedCard: string;
@@ -119,10 +121,10 @@ export default function CashSettlementsPage() {
   const cashToRemove = (row: Settlement) => Math.max(0, Number(row.countedCash) - Number(row.openingCash));
   const exportSettlement = (format: 'csv' | 'pdf') => {
     const headers = ['Store', 'Operator', 'Closed at (UTC)', 'Currency', 'Reporting period', 'Opening float', 'Expected cash',
-      'Counted cash', 'Cash variance', 'Cash to remove', 'Expected card', 'Counted card', 'Card variance'];
+      'Counted cash', 'Cash variance', 'Cash to remove', 'Expected card', 'Counted card', 'Card variance', 'Float returned'];
     const records = rows.map((row) => [row.location, row.operator, row.closedAt, row.currency, row.period,
       row.openingCash, row.expectedCash, row.countedCash, row.cashDifference, cashToRemove(row).toFixed(2),
-      row.expectedCard, row.countedCard, row.cardDifference]);
+      row.expectedCard, row.countedCard, row.cardDifference, row.openingCashPlaced == null ? '—' : row.openingCashPlaced ? 'Yes' : 'No']);
     const filename = `cash-settlements-${from}-to-${to}.csv`;
     if (format === 'pdf') downloadPdf('Cash settlements', `${records.length} closed drawers`, headers, records, filename);
     else downloadCsv(headers, records, filename);
@@ -164,7 +166,9 @@ export default function CashSettlementsPage() {
         <table>
           <thead><tr><th scope="col">Drawer</th>{drawerColumns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
           <tbody>{entries.map((row) => <tr key={row.id}>
-            <th scope="row">{row.location}<small>{row.operator} · {new Date(row.closedAt).toLocaleString(undefined, { timeZone: row.timezone })}</small></th>
+            <th scope="row">{row.location}<small>{row.operator} · {new Date(row.closedAt).toLocaleString(undefined, { timeZone: row.timezone })}</small>
+              {row.openingCashPlaced != null && <small>Float returned · {row.openingCashPlaced ? 'Yes' : 'No'}</small>}
+              {row.cashBreakdown && <details><summary>Cash count</summary>{row.cashBreakdown.filter(r => r.count).map(r => <small key={r.denomination}>{r.count} × {money(String(r.denomination/100), row.currency)}</small>)}</details>}</th>
             {[row.openingCash, row.expectedCash, row.countedCash, row.cashDifference, row.expectedCard, row.countedCard, row.cardDifference, cashToRemove(row).toFixed(2)].map((amount, index) => <td key={index} data-label={drawerColumns[index]} className={(index === 3 || index === 6) && Number(amount) < 0 ? styles.shortage : ''}>{money(amount, row.currency)}</td>)}
           </tr>)}</tbody>
         </table>

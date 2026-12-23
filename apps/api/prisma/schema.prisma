@@ -137,6 +137,7 @@ enum RepaymentStatus {
 
 /// Core user account for authentication and authorization
 model User {
+  assignedDuties DutyDay[]
   cashDrawers CashDrawerSession[]
   id                   String    @id @default(uuid())
   email                String    @unique
@@ -233,6 +234,9 @@ model Company {
 /// Physical location within the tiered hierarchy
 /// Main Warehouse → Sub-Warehouses → Retail Stores
 model Location {
+  duties DutyDay[]
+  drawerDenominations Int[] @default([100,200,500,1000,2000,5000,10000,20000,50000]) @map("drawer_denominations")
+  notifyDrawerManager Boolean @default(true) @map("notify_drawer_manager")
   cashDrawers CashDrawerSession[]
   purchaseOrders PurchaseOrder[]
   creditAccounts CustomerCreditAccount[]
@@ -282,6 +286,7 @@ model Location {
 
 /// Employee profile linked 1:1 to a User account
 model Employee {
+  duties DutyDay[]
   id            String   @id @default(uuid())
   userId        String   @unique @map("user_id")
   employeeCode  String   @unique @map("employee_code")
@@ -620,6 +625,8 @@ model ReplenishmentRequestLine {
 // ============================================================
 
 model CashDrawerSession {
+  cashBreakdown Json? @map("cash_breakdown")
+  openingCashPlaced Boolean? @map("opening_cash_placed")
   id String @id @default(uuid())
   operatorId String @map("operator_id")
   locationId String @map("location_id")
@@ -1133,4 +1140,18 @@ model AttendanceBreak {
   clockIn Attendance @relation(fields: [clockInId], references: [id], onDelete: Restrict)
   @@index([clockInId])
   @@map("attendance_breaks")
+}
+
+model DutyDay {
+  employeeId String @map("employee_id")
+  locationId String @map("location_id")
+  workDate DateTime @db.Date @map("work_date")
+  assignedById String @map("assigned_by_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  location Location @relation(fields: [locationId], references: [id])
+  assignedBy User @relation(fields: [assignedById], references: [id])
+  @@id([employeeId, workDate])
+  @@index([locationId, workDate])
+  @@map("duty_days")
 }

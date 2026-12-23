@@ -95,4 +95,52 @@ describe('API runtime (e2e)', () => {
       await db.$disconnect();
     }
   }, 30000);
+
+  (isolated ? it : it.skip)('schedules duty, closes blind and delivers outlet-specific alerts', async () => {
+    const db = new PrismaClient();
+    const server = request(app.getHttpServer());
+    const password = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 4);
+    try {
+      const company = await db.company.create({ data: { name:randomUUID(), invoicePrefix:randomUUID().slice(0,6) } });
+      const store = await db.location.create({ data: { companyId:company.id, name:randomUUID(), type:'RETAIL_STORE' } });
+      const locationId = store.id;
+      const account = async (role:Role) => {
+        const email = randomUUID()+'@example.test';
+        const user = await db.user.create({data:{email,passwordHash,role}});
+        if (role !== Role.SUPER_ADMIN) await db.userLocationScope.create({data:{userId:user.id,locationId}});
+        const login = await server.post('/api/v1/auth/login').send({ email,password }).expect(200);
+        return {id:user.id, auth:'Bearer '+login.body.data.accessToken};
+      };
+      const admin = await account(Role.SUPER_ADMIN);
+      const manager = await account(Role.STORE_MANAGER);
+      const cashier = await account(Role.CASHIER);
+      const employee = await db.employee.create({data:{userId:cashier.id, locationId, firstName:'Test',lastName:'Employee',
+        employeeCode:randomUUID(),hireDate:new Date()}});
+      const roster = async () => (await server.get('/api/v1/pos/roster').set('Authorization',cashier.auth).expect(200)).body.data;
+      const date = (await roster()).dates[2];
+      const assignment = {employeeId:employee.id,locationId,date,assigned:true};
+      await server.post('/api/v1/pos/roster').set('Authorization',cashier.auth).send(assignment).expect(403);
+      await server.post('/api/v1/pos/roster').set('Authorization',manager.auth).send(assignment).expect(201);
+      expect((await roster()).people[0].days).toEqual([date]);
+      expect(store.notifyDrawerManager).toBe(true);
+      for (const notifyDrawerManager of [true,false]) {
+        await server.post('/api/v1/pos/drawer-settings').set('Authorization',admin.auth)
+          .send({locationId,notifyDrawerManager,drawerDenominations:[500,1000,2000]}).expect(201);
+        const drawer = server.post('/api/v1/pos/cash-drawer/open').set('Authorization',cashier.auth);
+        const id = (await drawer.send({openingCash:100}).expect(201)).body.data.id;
+        const close = { id, openingCashPlaced:false, countedCard:1, counts:[
+          {denomination:500,count:0},{denomination:1000,count:6},{denomination:2000,count:2},
+        ] };
+        const result = await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send(close).expect(201);
+        expect(result.body.data).toMatchObject({openingCashPlaced:false,countedCash:'100'});
+        expect(result.body.data).not.toHaveProperty('expectedCard');
+        for (const user of [admin,manager]) {
+          const alerts = await server.get('/api/v1/reports/notifications').set('Authorization',user.auth).expect(200);
+          expect(alerts.body.data.items.some((row:any) => row.dedupeKey === 'drawer:'+locationId+':'+id))
+            .toBe(user === admin || notifyDrawerManager);
+        }
+      }
+    } finally { await db.$disconnect(); }
+  }, 30000);
 });

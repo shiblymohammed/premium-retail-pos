@@ -64,7 +64,7 @@ export class ReportsService {
         company.currency, company.timezone, company.cash_settlement_frequency AS cadence,
         date_trunc(CASE company.cash_settlement_frequency WHEN 'weekly' THEN 'week' WHEN 'monthly' THEN 'month' ELSE 'day' END,
           drawer.closed_at AT TIME ZONE 'UTC' AT TIME ZONE company.timezone)::date::text AS period,
-        drawer.closed_at AS "closedAt", drawer.opening_cash::text AS "openingCash",
+        drawer.opening_cash_placed AS "openingCashPlaced", drawer.cash_breakdown AS "cashBreakdown", drawer.closed_at AS "closedAt", drawer.opening_cash::text AS "openingCash",
         drawer.expected_cash::text AS "expectedCash", drawer.counted_cash::text AS "countedCash",
         drawer.expected_card::text AS "expectedCard", drawer.counted_card::text AS "countedCard",
         (drawer.counted_cash - drawer.expected_cash)::text AS "cashDifference",
@@ -495,7 +495,13 @@ export class ReportsService {
       orderBy: { createdAt: 'desc' },
       take: 50,
     }) : [];
-    const combined = [...notifications, ...auditDue].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    const discrepancies = actor.role === Role.SUPER_ADMIN || actor.role === Role.STORE_MANAGER
+      ? await this.prisma.inAppNotification.findMany({
+        where: { userId: actor.userId, type: 'DRAWER_MISMATCH', ...(actor.role === Role.STORE_MANAGER
+          ? { OR: locations.map(id => ({ dedupeKey: { startsWith: `drawer:${id}:` } })) } : {}) },
+        orderBy: { createdAt: 'desc' }, take: 50,
+      }) : [];
+    const combined = [...notifications, ...auditDue, ...discrepancies].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     return { generatedAt: new Date().toISOString(), unread: combined.filter((item) => !item.readAt).length, total: combined.length, items: combined };
   }
 

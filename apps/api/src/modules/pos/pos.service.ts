@@ -130,7 +130,7 @@ export class PosService {
   }
 
   async cashDrawers(actor: Operator, requestedLocationId?: string) {
-    const { id: locationId } = await this.getCheckoutLocation(actor, requestedLocationId, 'cash.drawer');
+    const { id: locationId, drawerDenominations } = await this.getCheckoutLocation(actor, requestedLocationId, 'cash.drawer');
     const where = { operatorId: actor.userId, locationId };
     const [drawer, history] = await Promise.all([
       this.prisma.cashDrawerSession.findFirst({ where: { ...where, closedAt: null } }),
@@ -138,7 +138,11 @@ export class PosService {
         where: { ...where, closedAt: { not: null } }, orderBy: { closedAt: 'desc' }, take: 20,
       }),
     ]);
-    return { drawer: drawer ? { ...drawer, ...await this.drawerTotals(this.prisma, drawer) } : null, history };
+    return { drawer: drawer && this.publicDrawer(drawer), history: history.map(this.publicDrawer), drawerDenominations };
+  }
+
+  private publicDrawer({ id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced }: CashDrawerSession) {
+    return { id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced };
   }
 
   async openCashDrawer(actor: Operator, dto: OpenCashDrawerDto, requestedLocationId?: string) {
@@ -147,7 +151,7 @@ export class PosService {
       await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${actor.userId} FOR UPDATE`;
       const existing = await tx.cashDrawerSession.findFirst({ where: { operatorId: actor.userId, locationId, closedAt: null } });
       if (existing && !existing.openingCash.equals(dto.openingCash)) throw new ConflictException('A cash drawer is already open');
-      return existing ?? tx.cashDrawerSession.create({ data: { operatorId: actor.userId, locationId, openingCash: dto.openingCash } });
+      return this.publicDrawer(existing ?? await tx.cashDrawerSession.create({ data: { operatorId: actor.userId, locationId, openingCash: dto.openingCash } }));
     });
   }
 
@@ -157,15 +161,44 @@ export class PosService {
       await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${actor.userId} FOR UPDATE`;
       const drawer = await tx.cashDrawerSession.findFirst({ where: { id: dto.id, operatorId: actor.userId, locationId } });
       if (!drawer) throw new NotFoundException('Cash drawer not found');
+      const counts = dto.counts.map(({ denomination, count }) => ({ denomination, count })).sort((a,b) => a.denomination - b.denomination);
+      const cents = counts.reduce((sum, row) => sum + row.denomination * row.count, 0);
+      if (!Number.isSafeInteger(cents) || cents > 999999999999) throw new BadRequestException('Counted cash exceeds the allowed total');
+      const countedCash = new Prisma.Decimal(cents).div(100);
       if (drawer.closedAt) {
-        if (drawer.countedCash?.equals(dto.countedCash) && drawer.countedCard?.equals(dto.countedCard)) return drawer;
+        const prior = drawer.cashBreakdown as typeof counts | null;
+        if (drawer.openingCashPlaced === dto.openingCashPlaced && drawer.countedCard?.equals(dto.countedCard)
+          && prior?.length === counts.length && prior.every((row,i) => row.denomination === counts[i].denomination && row.count === counts[i].count))
+          return this.publicDrawer(drawer);
         throw new ConflictException('This drawer has already been closed');
       }
+      const store = await tx.location.findUniqueOrThrow({ where: { id: locationId } });
+      const allowed = [...store.drawerDenominations].sort((a,b) => a-b);
+      if (allowed.length !== counts.length || allowed.some((value,i) => counts[i].denomination !== value)) {
+        throw new BadRequestException('Denominations changed. Reopen the drawer and review your count.');
+      }
       const totals = await this.drawerTotals(tx, drawer);
-      return tx.cashDrawerSession.update({
+      const closed = await tx.cashDrawerSession.update({
         where: { id: drawer.id },
-        data: { ...totals, closedAt: new Date(), countedCash: dto.countedCash, countedCard: dto.countedCard },
+        data: { ...totals, closedAt: new Date(), countedCash, countedCard: dto.countedCard,
+          openingCashPlaced: dto.openingCashPlaced, cashBreakdown: counts },
       });
+      const cash = countedCash.sub(totals.expectedCash);
+      const card = new Prisma.Decimal(dto.countedCard).sub(totals.expectedCard);
+      if (!cash.isZero() || !card.isZero()) {
+        const recipients = await tx.user.findMany({
+          where: { isActive: true, OR: [{ role: Role.SUPER_ADMIN }, ...(store.notifyDrawerManager
+            ? [{ role: Role.STORE_MANAGER, locationScopes: { some: { locationId } } }] : [])] },
+          select: { id: true },
+        });
+        const operator = await tx.user.findUniqueOrThrow({ where: { id: actor.userId }, select: { email: true } });
+        await tx.inAppNotification.createMany({ skipDuplicates: true, data: recipients.map(({id}) => ({
+          userId: id, dedupeKey: `drawer:${locationId}:${drawer.id}`, type: 'DRAWER_MISMATCH',
+          title: `Drawer mismatch · ${store.name}`, href: '/reports/cash-settlements',
+          message: `${operator.email} · Counted minus expected · Cash ${cash.toFixed(2)} · Card ${card.toFixed(2)}`,
+        })) });
+      }
+      return this.publicDrawer(closed);
     });
   }
 
@@ -183,7 +216,7 @@ export class PosService {
     const locationId = checkoutLocationId(actor, requestedLocationId, permission);
     const location = await this.prisma.location.findUnique({
       where: { id: locationId },
-      select: { id: true, name: true, type: true, isActive: true, isAuditLocked: true, company: { select: { currency: true, timezone: true, requireCheckoutDrawer: true } } },
+      select: { id: true, name: true, drawerDenominations: true, type: true, isActive: true, isAuditLocked: true, company: { select: { currency: true, timezone: true, requireCheckoutDrawer: true } } },
     });
     if (!location) throw new NotFoundException('Retail store not found');
     if (!location.isActive || location.type !== LocationType.RETAIL_STORE) {

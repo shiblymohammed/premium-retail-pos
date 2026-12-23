@@ -1,0 +1,52 @@
+import { Prisma, Role } from '@prisma/client';
+import { OperationsController } from './operations.controller';
+import { PosService } from './pos.service';
+
+const actor = { userId:'cashier', role:Role.CASHIER, locationIds:['outlet'], email:'test@example.org' };
+const counts = [{denomination:1000,count:6},{denomination:2000,count:2}];
+const change = {employeeId:'staff', locationId:'outlet', date:'2027-01-01', assigned:true};
+
+describe('Duty roster and drawer', () => {
+  it.each([
+    [Role.STORE_MANAGER, 'RETAIL_STORE'],
+    [Role.SUB_WAREHOUSE_MANAGER, 'SUB_WAREHOUSE'],
+    [Role.CENTRAL_MANAGER, 'MAIN_WAREHOUSE'],
+  ])('restricts %s to their assigned workplace', async (role,type) => {
+    const tx = { employee:{findFirst:jest.fn().mockResolvedValue({id:'staff'})}, dutyDay:{upsert:jest.fn()} };
+    const controller = new OperationsController({ $transaction: (fn:any) => fn(tx) } as any);
+    await expect(controller.assign({...actor,role}, {...change,locationId:'other'})).rejects.toThrow();
+    await expect(controller.assign(actor,change)).rejects.toThrow();
+    await controller.assign({...actor,role},change);
+    expect(tx.employee.findFirst).toHaveBeenCalledWith({where:expect.objectContaining({locationId:'outlet',location:{type,isActive:true}})});
+    expect(tx.dutyDay.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[100,0,true,0],[110,0,true,2],[100,5,false,1]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups) => {
+    const drawer = { id:'drawer',openingCash:new Prisma.Decimal(opening) };
+    const store = { id:'outlet',type:'RETAIL_STORE',isActive:true,drawerDenominations:[1000,2000], notifyDrawerManager:enabled };
+    const db:any = {
+      $transaction:(fn:any) => fn(db), $queryRaw:jest.fn(),
+      location:{findUnique:async()=>store,findUniqueOrThrow:async()=>store},
+      cashDrawerSession:{findFirst:async()=>drawer,update:async({data}:any)=>Object.assign(drawer,data,{ countedCard:new Prisma.Decimal(data.countedCard) })},
+      invoicePayment:{groupBy:async()=>[]},invoiceRefund:{groupBy:async()=>[]},
+      user:{findMany:jest.fn().mockResolvedValue([{id:'admin'}]),findUniqueOrThrow:async()=>actor},
+      inAppNotification:{createMany:jest.fn()},
+    };
+    const service = new PosService(db);
+    const dto = { id:'drawer',counts,openingCashPlaced:false,countedCard:card };
+    await expect(service.closeCashDrawer(actor,{...dto,counts:[counts[0],counts[0]]})).rejects.toThrow('Denominations changed');
+    const result = await service.closeCashDrawer(actor,dto);
+    expect(result.countedCash?.toFixed(2)).toBe('100.00');
+    expect(result.openingCashPlaced).toBe(false);
+    expect(result).not.toHaveProperty('expectedCash');
+    expect(result).not.toHaveProperty('expectedCard');
+    await service.closeCashDrawer(actor,dto);
+    expect(db.inAppNotification.createMany).toHaveBeenCalledTimes(groups ? 1 : 0);
+    if (groups) {
+      const where = db.user.findMany.mock.calls[0][0].where;
+      expect(where.OR).toHaveLength(groups);
+      expect(where.OR[0]).toEqual({role:'SUPER_ADMIN'});
+      if (enabled) expect(where.OR[1]).toEqual({role:'STORE_MANAGER', locationScopes:{some:{locationId:'outlet'}}});
+    }
+  });
+});

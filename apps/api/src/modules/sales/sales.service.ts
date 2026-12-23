@@ -61,7 +61,7 @@ export class SalesService {
         }
 
         const lineVariantIds = this.validateSaleLines(dto.lines);
-        if (dto.billDiscountPercent && dto.lines.some((line) => (line.discountPercent ?? 0) > 0)) {
+        if ((dto.billDiscountPercent || dto.billDiscountAmount) && dto.lines.some((line) => line.discountPercent || line.discountAmount)) {
           throw new BadRequestException('Line discounts and bill discounts cannot be combined');
         }
 
@@ -81,8 +81,7 @@ export class SalesService {
           const ratio = variant.product.sellByCarton === false ? null : variant.product.unitsPerCarton;
           const quantityBaseUnits = this.saleQuantity(input, ratio, variant.product.name);
           const gross = variant.product.sellingPrice.mul(quantityBaseUnits).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-          const discountPercent = new Prisma.Decimal(input.discountPercent ?? 0);
-          const requestedDiscount = gross.mul(discountPercent).div(100);
+          const requestedDiscount = this.discountValue(gross, input.discountPercent, input.discountAmount);
           const discount = requestedDiscount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
           return { input, variant, quantityBaseUnits, gross, discount, requestedDiscount, billDiscount: new Prisma.Decimal(0), lineNet: gross.sub(discount) };
         });
@@ -91,8 +90,7 @@ export class SalesService {
         const maxMoney = new Prisma.Decimal('9999999999.99');
         if (grossTotal.gt(maxMoney)) throw new BadRequestException('Sale total exceeds the supported invoice amount');
         const lineDiscountTotal = lines.reduce((sum, line) => sum.add(line.discount), new Prisma.Decimal(0)).toDecimalPlaces(2);
-        const billDiscountPercent = new Prisma.Decimal(dto.billDiscountPercent ?? 0);
-        const billDiscountTotal = grossTotal.sub(lineDiscountTotal).mul(billDiscountPercent).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const billDiscountTotal = this.discountValue(grossTotal.sub(lineDiscountTotal), dto.billDiscountPercent, dto.billDiscountAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         const billDiscountAllocations = this.allocateBillDiscount(lines.map((line) => ({
           variantId: line.variant.id,
           netBeforeBillDiscount: line.gross.sub(line.discount),
@@ -104,7 +102,7 @@ export class SalesService {
         const discountTotal = lineDiscountTotal.add(billDiscountTotal).toDecimalPlaces(2);
         const maxDiscountPercent = cashier.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : new Prisma.Decimal(cashier.discountLimitPercent);
         if (grossTotal.isZero()) throw new BadRequestException('Sale total must be greater than zero');
-        this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, maxDiscountPercent);
+        this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, maxDiscountPercent);
         const netTotal = grossTotal.sub(discountTotal).toDecimalPlaces(2);
         if (netTotal.lte(0)) throw new BadRequestException('Sale total after discount must be greater than zero');
         const submittedPaymentAmount = new Prisma.Decimal(dto.paymentAmount).toDecimalPlaces(2);
@@ -285,7 +283,7 @@ export class SalesService {
       throw new BadRequestException('enteredUnit must be BASE_UNIT or CARTON');
     }
     const variantIds = this.validateSaleLines(dto.lines);
-    if (dto.billDiscountPercent && dto.lines.some((line) => (line.discountPercent ?? 0) > 0)) {
+    if ((dto.billDiscountPercent || dto.billDiscountAmount) && dto.lines.some((line) => line.discountPercent || line.discountAmount)) {
       throw new BadRequestException('Line discounts and bill discounts cannot be combined');
     }
     return this.prisma.$transaction(async (tx) => {
@@ -313,15 +311,15 @@ export class SalesService {
         const variant = byId.get(input.variantId)!;
         const quantityBaseUnits = this.saleQuantity(input, variant.product.sellByCarton === false ? null : variant.product.unitsPerCarton, variant.product.name);
         const gross = variant.product.sellingPrice.mul(quantityBaseUnits).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-        const requestedDiscount = gross.mul(input.discountPercent ?? 0).div(100);
+        const requestedDiscount = this.discountValue(gross, input.discountPercent, input.discountAmount);
         const discount = requestedDiscount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         return { variantId: variant.id, sku: variant.sku, name: variant.name, productName: variant.product.name, baseUnit: variant.product.baseUnit, quantityBaseUnits, unitPrice: variant.product.sellingPrice, gross, discount, requestedDiscount };
       });
       const grossTotal = lines.reduce((sum, line) => sum.add(line.gross), new Prisma.Decimal(0)).toDecimalPlaces(2);
       const lineDiscountTotal = lines.reduce((sum, line) => sum.add(line.discount), new Prisma.Decimal(0)).toDecimalPlaces(2);
-      const billDiscountTotal = grossTotal.sub(lineDiscountTotal).mul(dto.billDiscountPercent ?? 0).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const billDiscountTotal = this.discountValue(grossTotal.sub(lineDiscountTotal), dto.billDiscountPercent, dto.billDiscountAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       const discountTotal = lineDiscountTotal.add(billDiscountTotal).toDecimalPlaces(2);
-      this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, user.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : user.discountLimitPercent);
+      this.assertDiscountLimit(grossTotal, lines, dto.billDiscountPercent, dto.billDiscountAmount, user.role === Role.SUPER_ADMIN ? new Prisma.Decimal(100) : user.discountLimitPercent);
       const netTotal = grossTotal.sub(discountTotal).toDecimalPlaces(2);
       if (netTotal.lte(0)) throw new BadRequestException('Sale total after discount must be greater than zero');
       const billDiscountShares = this.allocateBillDiscount(lines.map((line) => ({ variantId: line.variantId, netBeforeBillDiscount: line.gross.sub(line.discount) })), billDiscountTotal);
@@ -632,9 +630,15 @@ export class SalesService {
     return quantity;
   }
 
-  private assertDiscountLimit(gross: Prisma.Decimal, lines: Array<{ requestedDiscount: Prisma.Decimal }>, billPercent: number | undefined, limit: Prisma.Decimal): void {
+  private discountValue(gross: Prisma.Decimal, percent?: number, amount?: number) {
+    if (percent && amount) throw new BadRequestException('Choose a discount amount or percentage');
+    if (amount && gross.lt(amount)) throw new BadRequestException('Discount exceeds the price');
+    return amount ? new Prisma.Decimal(amount) : gross.mul(percent ?? 0).div(100);
+  }
+
+  private assertDiscountLimit(gross: Prisma.Decimal, lines: Array<{ requestedDiscount: Prisma.Decimal }>, billPercent: number | undefined, billAmount: number | undefined, limit: Prisma.Decimal): void {
     // Compare the requested rate before rounding each line to currency precision.
-    const requested = lines.reduce((sum, line) => sum.add(line.requestedDiscount), gross.mul(billPercent ?? 0).div(100));
+    const requested = lines.reduce((sum, line) => sum.add(line.requestedDiscount), this.discountValue(gross, billPercent, billAmount));
     if (requested.mul(100).gt(gross.mul(limit))) {
       throw new ForbiddenException(`Discount exceeds the assigned ${limit.toFixed(2)}% limit`);
     }

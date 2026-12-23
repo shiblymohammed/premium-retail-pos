@@ -1,0 +1,15 @@
+.panel { background:var(--retail-card,#fff); border:1px solid var(--retail-edge,#ddd); border-radius:16px; padding:16px 20px; min-width:0; font-size:14px; }
+.panel summary { cursor:pointer; font-weight:650; padding:5px 0 }
+.panel fieldset { border:0; padding:12px 0 0; min-width:0 }
+.row,.tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.row { justify-content:space-between }
+.tools { margin:8px 0 }
+.panel button,.panel select,.panel input[type=number] { border:1px solid var(--retail-edge,#ddd); border-radius:9px; padding:8px 12px; min-height:38px; max-width:100%; font:inherit }
+.panel button:not(:global(.admin-primary)),.panel select,.panel input[type=number] { background:var(--retail-raised,#f7f7f7); color:inherit }
+.panel button { cursor:pointer }
+.panel button:disabled { opacity:.6; cursor:default }
+.panel button:hover:enabled { border-color:var(--retail-accent-strong,#bf3719) }
+.person { display:grid; gap:12px; padding:12px 0; border-top:1px solid var(--retail-edge,#ddd); margin-top:10px }
+.days { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(108px,100%),1fr)); gap:6px }
+.days button[aria-pressed=true]:not(:global(.admin-primary)) { color:white; background:#23704e }
+.panel [role=alert] { color:var(--retail-accent-strong,#bf3719) }

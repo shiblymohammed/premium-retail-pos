@@ -1,4 +1,5 @@
-import { IsNumber, IsString, Max, Min } from 'class-validator';
+import { Type, Transform } from 'class-transformer';
+import { IsArray, IsInt, IsBoolean, ArrayMinSize, ArrayMaxSize, ArrayUnique, ValidateNested, IsNumber, IsString, Max, Min } from 'class-validator';
 
 export class OpenCashDrawerDto {
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -7,17 +8,31 @@ export class OpenCashDrawerDto {
   openingCash: number;
 }
 
+class CashCount {
+  @IsInt() @Min(1) @Max(100000000) denomination: number;
+  @IsInt() @Min(0) @Max(100000000) count: number;
+}
+
 export class CloseCashDrawerDto {
   @IsString()
   id: string;
 
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  @Max(9999999999.99)
-  countedCash: number;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(40)
+  @ValidateNested({ each: true }) @Type(() => CashCount)
+  counts: CashCount[];
+
+  @Transform(({obj,key}) => obj[key]) @IsBoolean() openingCashPlaced: true | false;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(-9999999999.99)
   @Max(9999999999.99)
   countedCard: number;
+}
+
+export class DrawerSettingsDto {
+  @IsString() locationId: string;
+  @Transform(({obj,key}) => obj[key]) @IsBoolean() notifyDrawerManager: true | false;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(40) @ArrayUnique()
+  @IsInt({ each: true }) @Min(1, { each: true }) @Max(100000000, { each: true })
+  drawerDenominations: number[];
 }

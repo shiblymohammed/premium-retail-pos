@@ -31,6 +31,9 @@ export class CreateSaleLineDto {
   @Min(0)
   @Max(100)
   discountPercent?: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(9999999999.99)
+  discountAmount?: number;
 }
 
 export class CreateSaleDto {
@@ -55,6 +58,9 @@ export class CreateSaleDto {
   @Min(0)
   @Max(100)
   billDiscountPercent?: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(9999999999.99)
+  billDiscountAmount?: number;
 
   @IsEnum(PaymentMethod)
   paymentMethod: PaymentMethod;

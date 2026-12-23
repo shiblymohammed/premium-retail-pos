@@ -11,8 +11,7 @@ type Drawer = {
   openedAt: string;
   closedAt: string | null;
   openingCash: string;
-  expectedCash: string;
-  expectedCard: string;
+  openingCashPlaced: boolean | null;
   countedCash: string | null;
   countedCard: string | null;
 };
@@ -41,7 +40,12 @@ export function CashDrawer({
   const [drawer, setDrawer] = useState<Drawer | null>(null);
   const [history, setHistory] = useState<Drawer[]>([]);
   const [opening, setOpening] = useState('');
-  const [cash, setCash] = useState('');
+  const [values, setValues] = useState<number[]>([]);
+  const [quantities, setQuantities] = useState<Record<number, string>>({});
+  const [review, setReview] = useState(false);
+  const [answer, setAnswer] = useState('');
+  const counts = values.map(denomination => ({ denomination, count: Number(quantities[denomination] || 0) }));
+  const cash = counts.reduce((sum, row) => sum + row.denomination * row.count, 0) / 100;
   const [card, setCard] = useState('');
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -60,10 +64,11 @@ export function CashDrawer({
   }, [api, locationId, token]);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const data = await request('', undefined, signal) as { drawer: Drawer | null; history: Drawer[] };
+    const data = await request('', undefined, signal) as { drawer: Drawer | null; history: Drawer[]; drawerDenominations: number[] };
     if (signal?.aborted) return;
     setDrawer(data.drawer);
     setHistory(data.history);
+    setValues(data.drawerDenominations ?? []);
     onDrawer(data.drawer?.id ?? null);
     setReady(true);
   }, [request, onDrawer]);
@@ -75,20 +80,26 @@ export function CashDrawer({
     return () => controller.abort();
   }, [refresh, open, refreshKey]);
 
+  useEffect(() => {
+    setQuantities({}); setCard(''); setAnswer(''); setReview(false); setOpening('');
+  }, [drawer?.id, locationId, open, values.join(',')]);
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !ready || (drawer && !canClose)) return;
+    if (drawer && !review) { setReview(true); return; }
+    if (drawer && (!answer || !counts.length)) return;
     setBusy(true);
     setError('');
     try {
       const saved = await request(drawer ? '/close' : '/open', drawer
-        ? { id: drawer.id, countedCash: Number(cash), countedCard: Number(card) }
+        ? { id: drawer.id, counts, openingCashPlaced: answer === 'yes', countedCard: Number(card) }
         : { openingCash: Number(opening) }) as Drawer;
       onDrawer(saved.closedAt ? null : saved.id);
       setDrawer(saved.closedAt ? null : saved);
       if (saved.closedAt) setHistory((current) => [saved, ...current.filter((row) => row.id !== saved.id)].slice(0, 20));
       setOpening('');
-      setCash('');
+      setQuantities({});
       setCard('');
       setOpen(false);
     } catch (cause) {
@@ -97,9 +108,6 @@ export function CashDrawer({
       setBusy(false);
     }
   }
-
-  const cashVariance = cash.trim() && drawer ? Number(cash) - Number(drawer.expectedCash ?? drawer.openingCash) : null;
-  const cardVariance = card.trim() && drawer ? Number(card) - Number(drawer.expectedCard ?? 0) : null;
 
   function closeDialog() {
     if (!busy) setOpen(false);
@@ -111,12 +119,12 @@ export function CashDrawer({
     </button>}
     <AdminModal isOpen={open} onClose={closeDialog} title="Cash drawer" maxWidth="600px"
       badgeIcon={<Wallet size={22} aria-hidden="true" />}
-      subtitle={!ready ? undefined : drawer ? 'Compare counted cash and card totals with the register.' : 'Enter the cash available for change at the start of the shift.'}
+      subtitle={!ready ? undefined : drawer ? 'Count all cash, including the opening float, before setting it aside.' : 'Enter the cash available for change at the start of the shift.'}
       footer={<>
-        <button type="button" className="admin-secondary" disabled={busy} onClick={closeDialog}>Done</button>
+        <button type="button" className="admin-secondary" disabled={busy} onClick={review ? () => setReview(false) : closeDialog}>{review ? 'Edit count' : 'Done'}</button>
         {drawer && closeHref ? <Link className="admin-primary" href={closeHref}>Settle in Checkout</Link> :
-          <button type="submit" form={formId} className="admin-primary" disabled={busy || !ready || (!!drawer && !canClose)}>
-            {busy ? 'Saving…' : drawer ? 'Settle and close' : 'Open drawer'}
+          <button type="submit" form={formId} className="admin-primary" disabled={busy || !ready || (!!drawer && (!canClose || !values.length || (review && !answer)))}>
+            {busy ? 'Saving…' : drawer ? review ? 'Close drawer' : 'Review count' : 'Open drawer'}
           </button>}
       </>}>
       <div className="drawer-body">
@@ -126,19 +134,30 @@ export function CashDrawer({
           {drawer ? <>
             <dl className="drawer-summary">
               <div><dt>Opening float</dt><dd>{formatMoney(drawer.openingCash)}</dd></div>
-              <div><dt>Expected cash</dt><dd>{formatMoney(drawer.expectedCash ?? drawer.openingCash)}</dd></div>
-              <div><dt>Expected card</dt><dd>{formatMoney(drawer.expectedCard ?? 0)}</dd></div>
+              {!closeHref && <div><dt>Cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
+              {review && <div><dt>Card total</dt><dd>{formatMoney(card)}</dd></div>}
             </dl>
-            {!closeHref && <div className="drawer-fields">
-              <label>Cash counted, including float
-                <input type="number" inputMode="decimal" min="0" max="9999999999.99" step="0.01" required placeholder="0.00" value={cash} onChange={(event) => setCash(event.target.value)} />
-                {cashVariance !== null && <small>Difference {formatMoney(cashVariance)}</small>}
-              </label>
-              <label>Card terminal net total
+            {!closeHref && (review ? <fieldset style={{border:'none', padding:0}}>
+              <legend>Did you place the opening cash of {formatMoney(drawer.openingCash)} back in the drawer?</legend>
+              <p>Both answers allow closing. Your counted total stays the same.</p>
+              {['yes','no'].map(value => <label key={value} className="admin-secondary" style={{display:'inline-flex', marginRight:8}}>
+                <input type="radio" name="placed" value={value} checked={answer === value} required disabled={busy}
+                  onChange={() => setAnswer(value)} /> {value === 'yes' ? 'Yes' : 'No'}
+              </label>)}
+            </fieldset> : <>
+              <p>Enter the number of notes or coins for each value. Blank counts as zero.</p>
+              <div className="drawer-fields" style={{gridTemplateColumns:'repeat(auto-fit, minmax(120px, 1fr))', marginBottom:16}}>
+                {counts.map(({denomination, count}) => <label key={denomination}>{formatMoney(denomination/100)}
+                  <input type="number" min="0" max="100000000" step="1" inputMode="numeric" placeholder="0"
+                    aria-label={'Quantity of '+formatMoney(denomination/100)} value={quantities[denomination] || ''}
+                    onChange={e => setQuantities({...quantities, [denomination]:e.target.value})} />
+                  <small>{formatMoney(count*denomination/100)}</small>
+                </label>)}
+              </div>
+              <div className="drawer-fields"><label>Card terminal net total
                 <input type="number" inputMode="decimal" min="-9999999999.99" max="9999999999.99" step="0.01" required placeholder="0.00" value={card} onChange={(event) => setCard(event.target.value)} />
-                {cardVariance !== null && <small>Difference {formatMoney(cardVariance)}</small>}
-              </label>
-            </div>}
+              </label></div>
+            </>)}
             {!canClose && <Feedback action={onReviewPendingSales && <button type="button" className="admin-secondary" disabled={busy}
               onClick={() => { closeDialog(); onReviewPendingSales(); }}>Review pending sales</button>}>
               {closeHref ? 'Settle the drawer from Checkout.' : onReviewPendingSales
@@ -156,7 +175,7 @@ export function CashDrawer({
           <summary><LockKeyhole size={15} aria-hidden="true" /> Recent settlements</summary>
           {history.map((row) => <div className="drawer-history-row" key={row.id}>
             <span>{new Date(row.closedAt!).toLocaleString(undefined, { timeZone: timezone })}<small>Cash {formatMoney(row.countedCash ?? 0)} · Card {formatMoney(row.countedCard ?? 0)}</small></span>
-            <span>Cash difference {formatMoney(Number(row.countedCash) - Number(row.expectedCash))}<small>Card difference {formatMoney(Number(row.countedCard) - Number(row.expectedCard))}</small></span>
+            {row.openingCashPlaced != null && <span>Float returned · {row.openingCashPlaced ? 'Yes' : 'No'}</span>}
           </div>)}
         </details>}
       </div>

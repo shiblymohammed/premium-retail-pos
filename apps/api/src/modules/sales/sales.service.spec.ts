@@ -58,6 +58,20 @@ describe('SalesService Phase 6 rules', () => {
     expect(quote.lines.reduce((sum, line) => sum + Number(line.lineTotal), 0)).toBeCloseTo(28.5, 2);
   });
 
+  it('applies fixed currency discounts to the full line or bill and enforces the percentage cap', async () => {
+    const { tx, service } = createHarness();
+    tx.$queryRaw.mockResolvedValue(cashierRow('10'));
+    tx.variant.findMany.mockResolvedValue([{ id:'v-1', product:{ sellingPrice:new Prisma.Decimal(1000) } }]);
+    const line = { variantId:'v-1', quantity:2, enteredUnit:'BASE_UNIT' as any };
+    const quote = await service.quoteSale({ lines:[line], billDiscountAmount:150.25 }, actor);
+    expect(quote.netTotal.toFixed(2)).toBe('1849.75');
+    const item = await service.quoteSale({ lines:[{...line, discountAmount:150.25}] }, actor);
+    expect(item.netTotal.toFixed(2)).toBe('1849.75');
+    await expect(service.quoteSale({ lines:[line], billDiscountAmount:200.01 }, actor)).rejects.toThrow('limit');
+    await expect(service.quoteSale({ lines:[line], billDiscountAmount:5, billDiscountPercent:1 }, actor)).rejects.toThrow('Choose');
+    await expect(service.quoteSale({ lines:[{...line,discountAmount:2001}] }, actor)).rejects.toThrow('price');
+  });
+
   it('rejects discounts above the assigned cap and rejects stacking', async () => {
     const { tx, service } = createHarness();
     tx.$queryRaw.mockResolvedValueOnce(cashierRow('5')).mockResolvedValueOnce([]);

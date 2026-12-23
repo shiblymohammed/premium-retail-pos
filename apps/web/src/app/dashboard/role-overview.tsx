@@ -1,4 +1,5 @@
 'use client';
+import { Roster } from './operations';
 
 import { ArrowDownToLine, ArrowLeftRight, ArrowRight, Box, ClipboardCheck, Clock3, MapPin, PackageCheck, PackageSearch, ReceiptText, ScanBarcode, Settings2, Store, Truck, TriangleAlert, UsersRound, Warehouse, type LucideIcon } from 'lucide-react';
 import Link from 'next/link';
@@ -54,6 +55,7 @@ export function ShiftOverview({ session }: { session: AuthSession }) {
 
   return <main className={styles.page}>
     <header className={styles.overviewTitle}><div><h1>{cashier ? 'Cashier workspace' : 'My shift'}</h1><p>{cashier ? 'Start a sale or check your shift.' : 'Check in, check out and review today’s attendance.'}</p></div>{location && <span className={styles.deskScope}><MapPin size={16} aria-hidden="true" /> {location}</span>}</header>
+    <Roster token={session.accessToken} managed={session.user.role.endsWith("_MANAGER")} />
     <div className={styles.deskSplit}>
       <section className={styles.deskHero} aria-label={cashier ? 'Checkout' : 'Attendance action'}>
         <div className={styles.deskHeroTop}><i>{cashier ? <ScanBarcode size={25} aria-hidden="true" /> : <Clock3 size={25} aria-hidden="true" />}</i><span>{cashier ? terminal ? 'Terminal assigned' : terminal === undefined ? 'Checking terminal…' : 'Terminal unavailable' : shift}</span></div>
@@ -158,6 +160,7 @@ export function ManagerOverview({ session }: { session: AuthSession }) {
 
   return <main className={styles.page}>
     <header className={styles.overviewTitle}><div><h1>{label}</h1><p>{store ? 'Sales, team and stock activity for the selected store.' : 'Stock and transfer work for the selected warehouse.'}</p></div>{location && <span className={styles.deskScope}><MapPin size={16} aria-hidden="true" /> {location.name}</span>}</header>
+    <Roster token={session.accessToken} managed={session.user.role.endsWith("_MANAGER")} />
     {!location ? <section className={styles.deskPanel}><h2>{locations === undefined ? 'Loading locations…' : locations === null ? 'Locations unavailable' : 'No active location assigned'}</h2><p>{locations === null ? 'Retry the page to load your authorized locations.' : locations === undefined ? 'Checking your workspace access.' : 'Ask an administrator to assign a location to your account.'}</p></section> : <>
       <div className={styles.managerDesk}>
         <section className={styles.deskHero}>

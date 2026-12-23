@@ -26,6 +26,9 @@ export class QuoteSaleLineDto {
   @Min(0)
   @Max(100)
   discountPercent?: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(9999999999.99)
+  discountAmount?: number;
 }
 
 export class QuoteSaleDto {
@@ -45,4 +48,7 @@ export class QuoteSaleDto {
   @Min(0)
   @Max(100)
   billDiscountPercent?: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(9999999999.99)
+  billDiscountAmount?: number;
 }
