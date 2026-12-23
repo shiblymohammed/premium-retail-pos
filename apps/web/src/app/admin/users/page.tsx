@@ -9,6 +9,7 @@ import {
   CreditCard,
   FileText,
   FolderOpen,
+  KeyRound,
   LayoutGrid,
   List,
   MapPin,
@@ -21,7 +22,7 @@ import {
 } from 'lucide-react';
 import { FormEvent, Suspense, useEffect, useMemo, useState } from 'react';
 import { ATTENDANCE_MANAGER_ROLES } from '@/components/layout/nav-data';
-import { getStoredSession } from '@/lib/auth';
+import { clearStoredSession, getStoredSession } from '@/lib/auth';
 import { AdminModal } from '@/components/admin';
 import { PasswordDialog } from '@/components/admin/password-dialog';
 import { AdminActionMenu } from '@/components/admin/admin-action-menu';
@@ -123,12 +124,13 @@ function UserDirectory() {
   const [savingUser, setSavingUser] = useState(false);
   // Fail closed while the signed-in role is being hydrated; never briefly
   // render Super Admin-only role options for another administrator.
+  const [currentUserId, setCurrentUserId] = useState('');
   const [currentUserRole, setCurrentUserRole] = useState('');
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
-  const [passwordResetTarget, setPasswordResetTarget] = useState<ManagedUser | null>(null);
+  const [passwordTarget, setPasswordTarget] = useState<ManagedUser | 'self' | null>(null);
 
   // Form Fields
   const [formName, setFormName] = useState('');
@@ -197,6 +199,7 @@ function UserDirectory() {
     const session = getStoredSession();
     if (session?.user?.role) {
       setCurrentUserRole(session.user.role);
+      setCurrentUserId(session.user.id);
     }
 
     if (!session?.accessToken) {
@@ -488,6 +491,19 @@ function UserDirectory() {
     }
   };
 
+  function passwordAction(user: ManagedUser, inEditor = false) {
+    if (currentUserRole !== 'SUPER_ADMIN' || !currentUserId || !user.isActive) return null;
+    const ownAccount = user.id === currentUserId;
+    if (!ownAccount && user.role === 'SUPER_ADMIN') return null;
+    return <button type="button" className={inEditor ? 'admin-secondary' : undefined} disabled={savingUser}
+      onClick={() => {
+        if (inEditor) setIsModalOpen(false);
+        setPasswordTarget(ownAccount ? 'self' : user);
+      }}>
+      <KeyRound size={15} aria-hidden="true" /> {ownAccount ? 'Change my password' : 'Reset password'}
+    </button>;
+  }
+
   function userActions(user: ManagedUser) {
     const attendanceScope = user.employeeDetails?.locationId ?? user.assignedLocationIds[0];
     const attendanceParams = new URLSearchParams();
@@ -497,6 +513,7 @@ function UserDirectory() {
       || can('attendance.manage', ATTENDANCE_MANAGER_ROLES.includes(currentUserRole));
     return <AdminActionMenu label={`Actions for ${user.name || user.email}`}>
       <button type="button" onClick={() => openEditModal(user)}><Pencil size={15} aria-hidden="true" /> Edit account</button>
+      {passwordAction(user)}
       {canViewAttendance && user.employeeId && <Link href={`/attendance/manage?${attendanceParams}`}><CalendarClock size={15} aria-hidden="true" /> Attendance</Link>}
       {currentUserRole === 'SUPER_ADMIN' && user.isActive && user.role !== 'SUPER_ADMIN' &&
         <Link href={`/admin/sales-permissions?user=${encodeURIComponent(user.id)}`}><ShieldCheck size={15} aria-hidden="true" /> Permissions</Link>}
@@ -557,6 +574,11 @@ function UserDirectory() {
             <button type="button" aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')}><List size={16} aria-hidden="true" /> List</button>
             <button type="button" aria-pressed={viewMode === 'grid'} onClick={() => setViewMode('grid')}><LayoutGrid size={16} aria-hidden="true" /> Grid</button>
           </div>
+          {currentUserRole === 'SUPER_ADMIN' && (
+            <button type="button" className="admin-secondary" onClick={() => setPasswordTarget('self')}>
+              <KeyRound size={16} aria-hidden="true" /> Change my password
+            </button>
+          )}
           <button type="button" className="admin-primary" disabled={directoryState !== 'ready'} onClick={openCreateModal}><Plus size={16} aria-hidden="true" /> Add user</button>
         </div>
       </header>
@@ -1111,11 +1133,15 @@ function UserDirectory() {
       </AdminModal>}
 
       {/* CREATE / EDIT USER MODAL */}
-      {passwordResetTarget && <PasswordDialog token={getStoredSession()?.accessToken ?? ''} staff={passwordResetTarget}
-        onClose={() => setPasswordResetTarget(null)}
+      {passwordTarget && <PasswordDialog token={getStoredSession()?.accessToken ?? ''} staff={passwordTarget === 'self' ? undefined : passwordTarget}
+        onClose={() => setPasswordTarget(null)}
         onSaved={() => {
-          setPasswordResetTarget(null);
-          setNotice('Staff password reset. Their existing sessions have ended.');
+          setPasswordTarget(null);
+          if (passwordTarget === 'self') {
+            void clearStoredSession().then(() => window.location.replace('/login'));
+            return;
+          }
+          setNotice(`Password reset for ${passwordTarget.email}. Their existing sessions have ended.`, 'success');
         }} />}
 
       {isModalOpen && (
@@ -1165,12 +1191,7 @@ function UserDirectory() {
 
             <form onSubmit={handleSaveUser}>
               {formError && <Feedback tone="error">{formError}</Feedback>}
-              {currentUserRole === 'SUPER_ADMIN' && editingUser?.isActive && editingUser.role !== 'SUPER_ADMIN' && (
-                <button type="button" className="admin-secondary" disabled={savingUser} onClick={() => {
-                  setIsModalOpen(false);
-                  setPasswordResetTarget(editingUser);
-                }}>Reset staff password</button>
-              )}
+              {editingUser && passwordAction(editingUser, true)}
               {formRole !== 'SUPER_ADMIN' && (
               <div className="admin-form-grid">
                 <div>

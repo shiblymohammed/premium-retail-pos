@@ -23,6 +23,7 @@ export function PasswordDialog({ token, staff, onClose, onSaved }: {
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    if (!staff && currentPassword === newPassword) { setError('Choose a different password.'); return; }
     if (newPassword !== confirmation) { setError('The new passwords do not match.'); return; }
     if (new TextEncoder().encode(newPassword).length > 72) { setError('Choose a password of no more than 72 UTF-8 bytes.'); return; }
     setBusy(true);
@@ -44,19 +45,20 @@ export function PasswordDialog({ token, staff, onClose, onSaved }: {
     }
   }
 
-  const title = staff ? 'Reset staff password' : 'Change password';
+  const title = staff ? 'Reset password' : 'Change my password';
   return <AdminModal isOpen title={title} badgeIcon={<KeyRound size={20} aria-hidden="true" />}
-    subtitle={staff ? `Set a new password for ${staff.email}. Their existing sessions will end.` : 'Your existing sessions will end after you save.'}
+    subtitle={staff ? `Set a new password for ${staff.email}. Their existing sessions will end.` : 'You’ll be signed out on all devices. Sign in again with your new password.'}
     onClose={() => { if (!busy) onClose(); }}
     footer={<>
       <button type="button" className="admin-secondary" disabled={busy} onClick={onClose}>Cancel</button>
       <button type="submit" form={formId} className="admin-primary" disabled={busy}>{busy ? 'Saving…' : title}</button>
     </>}>
-    <form id={formId} onSubmit={save} className="admin-form-grid">
+    <form id={formId} onSubmit={save} className="admin-form-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
       {!staff && <label>Current password<input autoFocus required type="password" autoComplete="current-password" maxLength={72}
         value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={busy} /></label>}
-      <label>New password<input autoFocus={Boolean(staff)} required type="password" autoComplete="new-password" minLength={12} maxLength={72}
+      <label>New password<input autoFocus={Boolean(staff)} aria-describedby={formId + '-hint'} required type="password" autoComplete="new-password" minLength={12} maxLength={72}
         value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={busy} /></label>
+      <small id={formId + '-hint'}>Use at least 12 characters. The maximum is 72 bytes.</small>
       <label>Confirm new password<input required type="password" autoComplete="new-password" minLength={12} maxLength={72}
         value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy} /></label>
       {error && <Feedback tone="error">{error}</Feedback>}
