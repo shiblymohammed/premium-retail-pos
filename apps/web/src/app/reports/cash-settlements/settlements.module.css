@@ -1,11 +1,8 @@
-.page { display: grid; gap: 20px; min-width: 0; padding: clamp(16px, 3vw, 32px); }
+.page { display: grid; gap: 20px; min-width: 0;  }
 .page header { display: grid; gap: 8px; }
 .page header a { justify-self: start; color: var(--retail-accent-strong); }
 .page header :is(h1, p) { margin: 0; }
 .page p, .period small { color: var(--retail-muted); }
-.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
-.filters label { display: grid; gap: 5px; font-weight: 650; }
-.filters :is(input, select) { min-height: 40px; border: 1px solid var(--retail-edge-strong); border-radius: 8px; padding: 6px 10px; background: var(--retail-card); color: var(--retail-ink); }
 .period { min-width: 0; border: 1px solid var(--retail-edge); border-radius: 14px; background: var(--retail-card); }
 .period h2 { margin: 0; padding: 14px; font-size: 16px; text-transform: capitalize; }
 .tableScroll { overflow-x: auto; }
@@ -15,8 +12,7 @@
 .period small { display: block; margin-top: 4px; font-weight: 400; }
 .shortage { color: light-dark(#ab251b, #ffaaa1); font-weight: 700; }
 
-.filters label, .filters :is(input, select) { min-width: 0; max-width: 100%; }
-@media (max-width: 760px) {
+@media (max-width: 960px) {
   .tableScroll table, .tableScroll tbody { display: block; }
   .tableScroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tableScroll tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -25,3 +21,22 @@
   .period td { text-align: start; }
   .period td::before { content: attr(data-label); display: block; margin-bottom: 3px; font-weight: 600; color: var(--retail-muted); }
 }
+.page header h2 { margin:0; font-size:20px; }
+.overview { display:grid;grid-template-columns:1fr 1fr 1.65fr;gap:14px; }
+.overview article { display:grid;align-content:center;gap:10px;min-width:0;border:1px solid var(--retail-edge);border-radius:18px;background:var(--retail-card);padding:18px;overflow-wrap:anywhere;font-size:14px; }
+.overview article:first-child {background:linear-gradient(110deg,var(--retail-accent-soft),var(--retail-card))}
+.overview strong {font-size:clamp(20px,2vw,28px);letter-spacing:-.03em}
+.overview small {color:var(--retail-muted);font-size:12px}
+.bar {display:grid;grid-template-columns:100px minmax(20px,1fr) minmax(0,auto);gap:10px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}
+.track,.track i {background:var(--retail-raised);border-radius:12px;height:8px;display:block}
+.track i {background:#208668}
+.period table {table-layout:fixed}
+.period :is(th,td) {white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:15px 12px}
+.period th:first-child {width:28%}
+.period summary {cursor:pointer;margin-top:6px;font-size:12px;}
+.period td span {display:inline-block;margin-top:6px;font-size:12px;font-weight:650}
+.match {color:light-dark(#137456,#84dcb8)}
+.over {color:light-dark(#915604,#ffca83)}
+@media(max-width:1120px){.overview{grid-template-columns:repeat(2,minmax(0,1fr))}.overview article:last-child{grid-column:1/-1}}
+@media(max-width:960px){.period th:first-child{width:auto}.period :is(th,td){padding:10px}}
+@media(max-width:540px){.overview{grid-template-columns:1fr}.bar{grid-template-columns:90px minmax(10px,1fr) minmax(0,auto)}}

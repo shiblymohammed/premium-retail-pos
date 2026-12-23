@@ -730,13 +730,15 @@ export class TransfersService {
         const swapped = receipt.replacementQtyBase ?? 0;
         if (Boolean(receipt.replacementVariantId) !== (swapped > 0)) throw new BadRequestException('Choose the actual product and quantity');
         if (receipt.replacementVariantId) {
-          if (receipt.replacementVariantId === variantId || swapped + receipt.receivedQtyBase !== outstanding || !receipt.discrepancyNotes?.trim()) {
-            throw new BadRequestException('Choose a different product, reconcile all sent units and provide a reason');
+          if (receipt.replacementVariantId === variantId || outstanding <= 0 || !receipt.discrepancyNotes?.trim()) {
+            throw new BadRequestException('Choose a different product for an open dispatch and provide a reason');
           }
           corrections.push({ variantId: receipt.replacementVariantId, quantity: swapped, note: receipt.discrepancyNotes.trim() });
         }
         const excess = Math.max(0, receipt.receivedQtyBase - outstanding);
         const receivedWithinDispatch = receipt.receivedQtyBase - excess;
+        // Only the missing portion of the original can be restored. The rest is additional stock.
+        const restored = Math.min(swapped, outstanding - receivedWithinDispatch);
         const damaged = receipt.damagedQtyBase ?? 0;
         const discrepancyNote = receipt.discrepancyNotes?.trim();
         if (!swapped && receipt.receivedQtyBase === 0 && !receipt.finalizeLine && (receipt.shortQtyBase ?? 0) === 0) {
@@ -750,7 +752,7 @@ export class TransfersService {
         }
         const short = receipt.shortQtyBase ?? 0;
         if (!receipt.finalizeLine && short > 0) throw new BadRequestException('A shortage can only be recorded when finalizing the line');
-        if (receivedWithinDispatch + short + swapped > outstanding || (receipt.finalizeLine && receivedWithinDispatch + short + swapped !== outstanding)) {
+        if (receivedWithinDispatch + short + restored > outstanding || (receipt.finalizeLine && receivedWithinDispatch + short + restored !== outstanding)) {
           throw new BadRequestException('Received and short quantities must exactly reconcile the dispatched balance when finalizing a line');
         }
 
@@ -760,13 +762,15 @@ export class TransfersService {
           const move = (locationId: string, productId: string, stockState: StockState, quantityBaseUnits: number) =>
             this.inventory.recordMovement(tx, { locationId, variantId: productId, actorId: actor.userId,
               ...receiptMovement, stockState, quantityBaseUnits, referenceType: 'transfer_correction', referenceId: id, notes: discrepancyNote });
-          await move(transfer.sourceLocationId, variantId, StockState.IN_TRANSIT, -swapped);
-          await move(transfer.sourceLocationId, variantId, StockState.AVAILABLE, swapped);
+          if (restored > 0) {
+            await move(transfer.sourceLocationId, variantId, StockState.IN_TRANSIT, -restored);
+            await move(transfer.sourceLocationId, variantId, StockState.AVAILABLE, restored);
+          }
           const balance = await move(transfer.sourceLocationId, receipt.replacementVariantId!, StockState.AVAILABLE, -swapped);
           await move(transfer.destLocationId, receipt.replacementVariantId!, StockState.AVAILABLE, swapped);
           const actual = formatMixedUnitQuantity(swapped, replacement.product.baseUnit, replacement.product.unitsPerCarton);
           const originalQty = (qty: number) => formatMixedUnitQuantity(qty, line.baseUnitSnapshot || line.variant.product.baseUnit, line.unitsPerCarton);
-          changes.push(`${line.variant.product.name} (${line.variant.sku}): ${originalQty(outstanding)} sent on record, ${originalQty(receipt.receivedQtyBase)} received, ${actual} of ${replacement.product.name} (${replacement.sku}) instead`
+          changes.push(`${line.variant.product.name} (${line.variant.sku}): ${originalQty(outstanding)} sent on record, ${originalQty(receipt.receivedQtyBase)} received, ${actual} of ${replacement.product.name} (${replacement.sku}) received, ${originalQty(restored)} of ${line.variant.sku} restored to sender`
             + (balance.negativeAvailable ? ` · Check negative stock at sender: ${replacement.sku} ${balance.formattedBalance}` : ''));
         }
         if (receivedWithinDispatch > 0) {
@@ -831,7 +835,7 @@ export class TransfersService {
         await tx.transferLine.update({
           where: { id: line.id },
           data: {
-            ...(swapped ? { dispatchedQtyBase: dispatched - swapped } : {}),
+            ...(restored ? { dispatchedQtyBase: dispatched - restored } : {}),
             receivedQtyBase: receivedBefore + receivedWithinDispatch,
             damagedQtyBase: line.damagedQtyBase + damaged,
             shortQtyBase: shortBefore + short,

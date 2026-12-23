@@ -6,6 +6,8 @@ import { getStoredSession, type AuthSession } from '@/lib/auth';
 import { StockAmount } from '@/components/ui/stock-amount';
 import { stockQuantity } from '@/lib/stock-quantity';
 import { API_BASE, getData } from '../dashboard/data';
+import { ConfirmAction } from '@/components/ui/confirm-action';
+import { AuditCharts } from '../dashboard/audits-summary';
 import s from './audits.module.css';
 
 type Site = { id: string; name: string; companyId: string };
@@ -17,7 +19,7 @@ type Item = {
 };
 type Sheet = {
   id: string; roundId: string | null; location: Site; countItems: Item[]; startedAt: string;
-  status: string; pauseSales: boolean; pauseMovements: boolean; resolutionReason?: string;
+  completedAt?:string; _count?:{countItems:number}; status: string; pauseSales: boolean; pauseMovements: boolean; resolutionReason?: string;
 };
 type Desk = { locations: Site[]; sessions: Sheet[]; history: Sheet[] };
 type Entry = { value: string; cartons: boolean; reason: string };
@@ -42,11 +44,13 @@ export default function Audits() {
   const [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState(false);
   const [selected, setSelected] = useState('');
-  const [history, setHistory] = useState(false);
+  const [tab,setTab] = useState('current');
+  const [revision,setRevision]=useState(0);
+  const [site,setSite] = useState('');
   const admin = auth?.user.role === 'SUPER_ADMIN';
   async function load(token: string) {
     setError('');
-    try { setDesk(await getData<Desk>('/audits/desk', token)); }
+    try { setDesk(await getData<Desk>('/audits/desk', token)); setRevision(n=>n+1); }
     catch (e) { setError((e as Error).message); }
   }
   useEffect(() => {
@@ -78,19 +82,40 @@ export default function Audits() {
   return <main className={s.page} id="audit-top">
     <header className={s.row}><div><h1>Stock counts</h1><p>{admin ? 'Start an audit and review each location before changing stock.' : 'Compare available stock with the products physically on hand.'}</p></div>
       <div className={s.actions}><button disabled={busy} onClick={() => auth && load(auth.accessToken)}><RefreshCw size={15}/> Refresh</button>
-      {admin && <button className={s.primary} disabled={busy || !available.length} onClick={() => { setSetup(!setup); setHistory(false); }}><Play size={15}/>{setup ? 'Cancel setup' : 'Start audit'}</button>}</div>
+      {admin && <button className={s.primary} disabled={busy || !available.length} onClick={() => { setSetup(!setup); setTab('current'); }}><Play size={15}/>{setup ? 'Cancel setup' : 'Start audit'}</button>}</div>
     </header>
     {error && <div role="alert" className={s.error}>{error}</div>}
     {message && <div role="status" className={s.success}>{message}</div>}
     {!desk && !error && <p>Loading counts…</p>}
     {desk && <fieldset className={s.work} disabled={busy}>
-      {admin && setup && <Setup locations={available} send={send}/>}
-      <div className={s.tabs}><button aria-pressed={!history} onClick={() => setHistory(false)}>Current · {rows.length}</button>
-        <button aria-pressed={history} onClick={() => setHistory(true)}>History</button></div>
-      {history ? <section className={s.card}><h2>Recent decisions</h2>
+      {admin && setup && tab==='current' && <Setup locations={available} send={send}/>}
+      <div className={s.tabs}><button aria-pressed={tab==='current'} onClick={() => setTab('current')}>Current · {rows.length}</button>
+        {admin && <button aria-pressed={tab==='analytics'} onClick={()=>setTab('analytics')}>Analytics</button>}
+        <button aria-pressed={tab==='history'} onClick={()=>setTab('history')}>History</button></div>
+      {tab==='analytics' && admin ? <AuditCharts token={auth.accessToken} detailed key={revision}/> :
+       tab==='history' ? <section className={s.card}>
+        <div className={s.row}><div><h2>Count history</h2><p>Latest 30 decisions · Expand a location to review differences.</p></div>
+          <select aria-label="History location" value={site} onChange={e=>setSite(e.target.value)}>
+            <option value="">All locations</option>
+            {[...new Map(desk.history.map(r=>[r.location.id,r.location.name]))].map(([id,name])=><option key={id} value={id}>{name}</option>)}
+          </select></div>
         {!desk.history.length && <p>No completed audits yet.</p>}
-        {desk.history.map(row => <details key={row.id}><summary>{row.location.name} · {time(row)} · {row.status === 'ABORTED' ? 'Cancelled' : 'Reviewed'}</summary>
-          <p>{row.resolutionReason}</p>{row.countItems.map(i => <p key={i.id}>{i.variant.product.name} · {i.variant.sku} · {qty(i,i.expectedQtyBase)} → {qty(i,i.countedQtyBase ?? 0)} · {i.notes} · {i.adjustmentApproved ? 'Adjusted' : 'Unchanged'}</p>)}</details>)}
+        {desk.history.filter(r=>!site||site===r.location.id).map(row => {
+          const adjusted=row.countItems.filter(i=>i.adjustmentApproved).length;
+          const cancelled=row.status==='ABORTED';
+          return <details key={row.id}><summary>
+            <strong>{row.location.name} · {cancelled?'Stopped':'Reviewed'}</strong> · {new Date(row.completedAt||row.startedAt).toLocaleString()}
+            <p>{row._count?.countItems} products · {row.countItems.length} differences · {adjusted} adjusted · {row.countItems.length-adjusted} unchanged</p>
+          </summary>
+          <p>Started {time(row)} · Decision reason · {row.resolutionReason||'No reason recorded'}</p>
+          {!row.countItems.length && <p>{cancelled?'No differences recorded.':'All counted products matched.'}</p>}
+          {row.countItems.map(i=><div key={i.id} className={s.record}>
+            <div><b>{i.variant.product.name} · {i.variant.sku}</b><p>{i.notes}</p></div>
+            <div>System{amount(i,i.expectedQtyBase)}</div><div>Physical{amount(i,i.countedQtyBase!)}</div>
+            <div className={i.varianceBase!<0?s.loss:s.gain}>{i.varianceBase!<0?'Missing':'Excess'}{amount(i,Math.abs(i.varianceBase!))}</div>
+            <b>{i.adjustmentApproved?'Adjusted':'Unchanged'}</b>
+          </div>)}</details>;
+        })}
       </section> : <>
         {admin && pairs.length > 0 && <section className={s.card}><h2><Scale size={19}/> Possible matches</h2><p>Equal differences for the same SKU in this audit. Verify the cause first. Suggestions only notify the manager.</p>
           {pairs.map(({a,b}) => <div key={a.item.id+b.item.id} className={s.pair}>
@@ -125,6 +150,8 @@ function Setup({locations,send}:{locations: Site[];send:Send}) {
 
 function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:Send;entries:Record<string,Entry>;save:(id:string,entry:Entry)=>void}) {
   const active = row.status === 'ACTIVE';
+  const [confirming,setConfirming]=useState(false);
+  const differences=row.countItems.filter(i=>i.varianceBase);
   const [adjust,setAdjust] = useState<string[]>([]);
   const [reason,setReason] = useState('');
   const [action,setAction] = useState(active?'recount':'approve');
@@ -139,6 +166,11 @@ function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:
       <div className={s.actions}><input type="search" aria-label="Search products" placeholder="Search product or SKU" value={filter} onChange={e=>setFilter(e.target.value)}/>
       {!active && <label><input type="checkbox" checked={only} onChange={e=>setOnly(e.target.checked)}/>Differences only</label>}</div>
     </div>
+    {admin && action==='approve' && differences.length>0 && <div className={s.row}>
+      <strong>{adjust.length} of {differences.length} differences selected · All products at {row.location.name}</strong>
+      <button onClick={()=>setAdjust(adjust.length===differences.length?[]:differences.map(i=>i.id))}>
+        {adjust.length===differences.length?'Clear selection':'Select all differences'}</button>
+    </div>}
     <div className={s.table}>
       <div className={s.head}><span>Product</span><span>System</span><span>Physical count</span><span>Difference</span><span>Reason</span></div>
       {!shown.length && <p>No matching items.</p>}
@@ -170,12 +202,19 @@ function CountSheet({row,admin,send,entries,save}:{row:Sheet;admin:boolean;send:
       <div className={s.actions}><select aria-label="Decision" value={action} onChange={e=>setAction(e.target.value)}>
         {!active && <option value="approve">Finish review</option>}<option value="recount">Request recount</option><option value="abort">Cancel count</option>
       </select><input aria-label="Decision reason" value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} placeholder="Decision reason"/>
-      <button className={s.primary} disabled={!reason.trim()} onClick={()=>{
-        const selected=action==='approve'?adjust:[];
-        const preview=row.countItems.filter(i=>selected.includes(i.id)).map(i=>i.variant.sku+' · '+qty(i,i.expectedQtyBase)+' → '+qty(i,i.countedQtyBase!));
-        if(window.confirm([row.location.name,...preview,action==='recount'?'Start a fresh count with the same pauses?':'Close this count? All unselected items stay unchanged.'].join('\n')))
-          void send(route+'review',{action,reason,adjustIds:selected,version:row.status},'Decision recorded for '+row.location.name+'.');
-      }}>{action==='approve' ? adjust.length?'Adjust '+adjust.length+' and close':'Close without changes':action==='recount'?'Restart count':'Cancel count'}</button></div>
+      <button className={s.primary} disabled={!reason.trim()} onClick={()=>setConfirming(true)}>{action==='approve' ? adjust.length?'Adjust '+adjust.length+' and close':'Close without changes':action==='recount'?'Restart count':'Cancel count'}</button></div>
+      {confirming && <ConfirmAction title={row.location.name+' · '+(action==='approve'?'Finish review':action==='recount'?'Restart count':'Cancel count')}
+        confirmLabel={action==='approve'?(adjust.length?'Adjust '+adjust.length+' and close':'Close without changes'):action==='recount'?'Restart count':'Cancel count'}
+        onCancel={()=>setConfirming(false)} onConfirm={()=>{
+          setConfirming(false);
+          void send(route+'review',{action,reason,adjustIds:action==='approve'?adjust:[],version:row.status},'Decision recorded for '+row.location.name+'.');
+        }}>
+        {action==='approve'?<>
+          <p>{adjust.length} adjustments · {differences.length-adjust.length} differences left unchanged. This closes the count.</p>
+          <div className={s.preview}>{differences.filter(i=>adjust.includes(i.id)).map(i=><p key={i.id}><b>{i.variant.product.name} · {i.variant.sku}</b><br/>{qty(i,i.expectedQtyBase)} → {qty(i,i.countedQtyBase!)}</p>)}</div>
+        </>:<p>{action==='recount'?'Restart with the same pauses?':'End this count and release all pauses?'} Stock remains unchanged.</p>}
+        <p>Reason · {reason}</p>
+      </ConfirmAction>}
       <p>{action==='approve'?'Only checked products change. Unchecked products keep their current stock.':'No stock adjustment. '+(action==='recount'?'A fresh count will replace this sheet. Paused activities · '+restrictions(row):'All audit pauses will end.')}</p>
     </div>}
   </section>;

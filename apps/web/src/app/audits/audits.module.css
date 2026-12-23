@@ -46,3 +46,9 @@
 .charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:24px;}
 .bar {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:10px;font-size:13px;margin-top:12px;overflow-wrap:anywhere;}
 .bar div,.bar i {height:9px;border-radius:8px;display:block;background:var(--retail-raised);}
+.record { display:grid;grid-template-columns:1.6fr repeat(4,1fr);gap:12px;align-items:center;overflow-wrap:anywhere;border-top:1px solid var(--retail-edge);padding:14px 0;margin-top:12px; }
+.record>div { display:grid;gap:6px; }
+.preview { max-height:38vh;overflow:auto; }
+.page summary strong { color:var(--retail-ink);font-size:15px; }
+.card details { margin-block:12px; }
+@media(max-width:850px){.record {grid-template-columns:1fr 1fr}.record>div:first-child{grid-column:1/-1}}

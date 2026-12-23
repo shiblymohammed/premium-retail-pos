@@ -152,7 +152,7 @@ describe('API runtime (e2e)', () => {
       expect(await feed(admin.auth)).toEqual(expect.arrayContaining([expect.objectContaining({type:'AUDIT_REVIEW'})]));
       expect(await feed(receiver.auth)).toEqual(expect.arrayContaining([expect.objectContaining({type:'AUDIT_TRANSFER'})]));
       const summary = await server.get(api+'/summary').set('Authorization',admin.auth).expect(200);
-      expect(summary.body.data).toEqual(expect.arrayContaining([expect.objectContaining({id:main.id,missing:1}),expect.objectContaining({id:store.id,excess:1})]));
+      expect(summary.body.data).toEqual(expect.arrayContaining([expect.objectContaining({id:main.id,missing:1,checked:wh.countItems.length,matched:wh.countItems.length-1,differences:[expect.objectContaining({quantity:-5})]}),expect.objectContaining({id:store.id,excess:1})]));
       const approve={action:'approve',reason:'checked',version:'SUBMITTED',adjustIds:[item(wh).id]};
       await post(review(wh),approve,sender).expect(403);
       await post(review(wh),approve).expect(201);
@@ -199,7 +199,7 @@ describe('API runtime (e2e)', () => {
       const b = await product(2);
       const post = (path:string, auth:string, body:object, key=randomUUID()) =>
         server.post('/api/v1/transfers'+path).set('Authorization',auth).set('Idempotency-Key',key).send(body);
-      for (const sent of [5,10]) {
+      for (const [sent,original,other] of [[5,5,0],[10,7,3],[10,0,10],[10,10,5]]) {
         const created = await post('',sender.auth,{sourceLocationId:main.id,destLocationId:store.id,
           submitForApproval:true,lines:[{variantId:a,cartons:1}]}).expect(201);
         const path = '/'+created.body.data.id;
@@ -210,8 +210,8 @@ describe('API runtime (e2e)', () => {
         expect(dispatch.body.data.status).toBe('DISPATCHED');
         if (sent === 5) expect(dispatch.body.data.notes).toContain('0.5 cartons · 5 packets sent');
         await post(path+'/dispatch',sender.auth,{lines}).expect(409);
-        const receipt = {lines:[{variantId:a,expectedOutstandingQtyBase:sent,receivedQtyBase:sent === 5 ? 5 : 7,
-          ...(sent === 10 && {replacementVariantId:b,replacementQtyBase:3,discrepancyNotes:'Mixed box'})}]};
+        const receipt = {lines:[{variantId:a,expectedOutstandingQtyBase:sent,receivedQtyBase:original,
+          ...(other > 0 && {replacementVariantId:b,replacementQtyBase:other,discrepancyNotes:'Mixed box'})}]};
         const key = randomUUID();
         for (let attempt=0; attempt<2; attempt++) {
           const received = await post(path+'/receive',receiver.auth,receipt,key).expect(201);
@@ -220,14 +220,14 @@ describe('API runtime (e2e)', () => {
       }
       const balance = async (locationId:string,variantId:string,stockState:'IN_TRANSIT'|'AVAILABLE'='AVAILABLE') =>
         (await db.inventoryMovement.aggregate({where:{locationId,variantId,stockState},_sum:{quantityBaseUnits:true}}))._sum.quantityBaseUnits;
-      expect(await balance(main.id,a)).toBe(18);
+      expect(await balance(main.id,a)).toBe(8);
       expect(await balance(main.id,a,'IN_TRANSIT')).toBe(0);
-      expect(await balance(main.id,b)).toBe(-1);
-      expect(await balance(store.id,a)).toBe(12);
-      expect(await balance(store.id,b)).toBe(3);
+      expect(await balance(main.id,b)).toBe(-16);
+      expect(await balance(store.id,a)).toBe(22);
+      expect(await balance(store.id,b)).toBe(18);
       const alerts = await server.get('/api/v1/reports/notifications').set('Authorization',admin.auth).expect(200);
       const issues = alerts.body.data.items.filter((item:any)=>item.type==='TRANSFER_EXCEPTION');
-      expect(issues).toHaveLength(2);
+      expect(issues).toHaveLength(4);
       expect(issues.some((item:any)=>item.message.includes('negative stock') && item.message.includes('Mixed box'))).toBe(true);
     } finally { await db.$disconnect(); }
   }, 30000);

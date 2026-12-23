@@ -53,7 +53,7 @@ export class AuditsService {
       select: { id: true, name: true, type: true }, orderBy: { name: 'asc' } });
     const sessions = await this.db.auditSession.findMany({ where: { ...open, locationId: scope }, include: details, orderBy: { startedAt: 'desc' } });
     const history = await this.db.auditSession.findMany({ where: { locationId: scope, NOT: open },
-      orderBy: { completedAt: 'desc' }, take: 30, include: { ...details, countItems: { ...details.countItems, where: { varianceBase: { not: 0 } } } } });
+      orderBy: { completedAt: 'desc' }, take: 30, include: { ...details, _count: { select: { countItems: true } }, countItems: { ...details.countItems, where: { varianceBase: { not: 0 } } } } });
     return { locations, sessions, history };
   }
 
@@ -216,13 +216,19 @@ export class AuditsService {
     const since = new Date(Date.now() - 30 * 86400000);
     const locations = await this.db.location.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
     const counts = await this.db.auditCountItem.findMany({ where: { countedAt: { gte: since },
-      auditSession: { status: { in: ['SUBMITTED','APPROVED','CLOSED'] } }, varianceBase: { not: 0 } },
-      select: { varianceBase: true, auditSession: { select: { locationId: true } } } });
+      auditSession: { status: { in: ['SUBMITTED','APPROVED','CLOSED'] } }, varianceBase: { not: null } },
+      select: { varianceBase: true, cartonSize: true, unitLabel: true, countedAt: true,
+        variant: {select:{sku:true, product:{select:{name:true,baseUnit:true}}}}, auditSession: { select: { locationId: true } } } });
     const transfers = await this.db.transfer.findMany({ where: { dispatchedAt: { gte: since }, status: { not: 'CANCELLED' } },
       select: { sourceLocationId: true, lines: { select: { requestedQtyBase: true, dispatchedQtyBase: true, damagedQtyBase: true, excessQtyBase: true, shortQtyBase: true, discrepancyNotes: true } } } });
     return locations.map(l => {
       const local = counts.filter(c => c.auditSession.locationId === l.id);
-      return { ...l, missing: local.filter(c => c.varianceBase! < 0).length, excess: local.filter(c => c.varianceBase! > 0).length,
+      return { ...l, checked: local.length, matched: local.filter(c => c.varianceBase === 0).length,
+        differences: local.filter(c => c.varianceBase).map(c => ({
+          sku: c.variant.sku, name: c.variant.product.name, quantity: c.varianceBase,
+          unit: c.unitLabel || c.variant.product.baseUnit, size: c.cartonSize, date: c.countedAt
+        })),
+        missing: local.filter(c => c.varianceBase! < 0).length, excess: local.filter(c => c.varianceBase! > 0).length,
         transfers: transfers.filter(t => t.sourceLocationId === l.id && t.lines.some(i => i.requestedQtyBase !== (i.dispatchedQtyBase ?? 0)
           || i.shortQtyBase || i.damagedQtyBase || i.excessQtyBase || i.discrepancyNotes)).length };
     });

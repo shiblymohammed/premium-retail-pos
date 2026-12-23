@@ -130,11 +130,42 @@ function Stepper({ value, onChange, label }: { value: number; onChange: (v: numb
 const isReceiver = (role?: string) => role === 'STAFF' || role === 'CASHIER';
 const outstandingQuantity = (item: TransferItem) => Math.max(0, item.dispatchedQtyBase - item.receivedQtyBase - item.shortQtyBase);
 
-function receiptAmounts(expected: number, { received, damaged, closeShortage }: ReceiptQuantity) {
+function receiptAmounts(expected: number, { received, damaged, closeShortage, replacementQtyBase = 0 }: ReceiptQuantity) {
   const accepted = Math.min(received, expected);
   const excess = received - accepted;
-  const short = closeShortage ? expected - accepted : 0;
-  return { accepted, excess, short, good: Math.max(0, accepted - damaged), pending: expected - accepted - short };
+  const restored = Math.min(expected - accepted, replacementQtyBase);
+  const short = closeShortage ? expected - accepted - restored : 0;
+  return { accepted, excess, short, good: Math.max(0, accepted - damaged), restored, pending: expected - accepted - short - restored };
+}
+
+function ReceivedAmount({label, product, value, change}: {
+  label: string; product: Pick<CatalogOption,'baseUnit'|'unitsPerCarton'>;
+  value: number; change: (units:number)=>void;
+}) {
+  const size = product.unitsPerCarton || 1;
+  const [cartons,setCartons] = useState(false);
+  const [draft,setDraft] = useState(String(value));
+  const valid = Number.isInteger(value) && value >= 0 && value <= 2147483647;
+  return <div className={styles.amount}>
+    <strong>{label}</strong>
+    <div>
+      <input type="number" aria-label={label} min="0" step={cartons?'any':1} value={draft}
+        onChange={e=>{
+          setDraft(e.target.value);
+          const units=e.target.valueAsNumber * (cartons?size:1);
+          change(Math.abs(units-Math.round(units))<1e-8?Math.round(units):units);
+        }}/>
+      <select aria-label={label+' unit'} value={cartons?'carton':'unit'} onChange={e=>{
+        const packed=e.target.value==='carton';
+        setCartons(packed);
+        setDraft(valid?String(packed?value/size:value):'');
+      }}>
+        <option value="unit">{product.baseUnit}</option>
+        {size>1 && <option value="carton">Cartons</option>}
+      </select>
+    </div>
+    <small>{valid?stockQuantity(value,product.baseUnit,size):'Enter a non-negative whole number of '+product.baseUnit+'s.'}</small>
+  </div>;
 }
 
 type StatusFilter = 'ALL' | 'PENDING' | 'TRANSIT' | 'RECEIVED';
@@ -628,6 +659,11 @@ export default function OperationsPage() {
   async function handleReceiveConfirm(event: FormEvent) {
     event.preventDefault();
     if (!receivingTransfer || isReceivingBusy) return;
+    if (Object.values(receiptQuantities).some(q => [q.received,q.damaged,q.replacementQtyBase ?? 0]
+      .some(n=>!Number.isInteger(n)||n<0||n>2147483647))) {
+      setReceiveError('Check all quantities. Cartons must convert to whole individual units.');
+      return;
+    }
     const lines = receivingTransfer.items.filter((item) => outstandingQuantity(item) > 0).map((item) => {
       const expected = outstandingQuantity(item);
       const quantities = receiptQuantities[item.variantId];
@@ -637,8 +673,8 @@ export default function OperationsPage() {
       setReceiveError('Enter a received quantity or close a confirmed shortage.');
       return;
     }
-    if (lines.some(line => line.replacementVariantId && (!line.replacementQtyBase || line.received + line.replacementQtyBase !== line.expected))) {
-      setReceiveError('The two product quantities must add up to the dispatched quantity.');
+    if (lines.some(line => line.replacementVariantId && !line.replacementQtyBase)) {
+      setReceiveError('Enter the amount of the other product or select None.');
       return;
     }
     if (lines.some((line) => line.damaged > line.accepted)) {
@@ -1337,55 +1373,52 @@ export default function OperationsPage() {
               </div>
               <button type="button" className={styles.modalClose} onClick={() => setReceivingTransfer(null)} aria-label="Close"><Icon name="x" size={16} /></button>
             </div>
-            <form onSubmit={handleReceiveConfirm}>
+            <form noValidate onSubmit={handleReceiveConfirm}>
               <div className={styles.modalBody}>
                 <div className={styles.manifest} role="region" aria-label="Products to receive" tabIndex={0}>
                   {receivingTransfer.items.filter((item) => outstandingQuantity(item) > 0).map((item) => {
                     const expected = outstandingQuantity(item);
                     const quantities = receiptQuantities[item.variantId];
-                    const { accepted, good, excess, short, pending } = receiptAmounts(expected, quantities);
+                    const { good, excess, short, pending, restored } = receiptAmounts(expected, quantities);
+                    const other = catalog.find(v=>v.variantId===quantities.replacementVariantId);
+                    const format = (n:number) => stockQuantity(n,item.baseUnit,item.unitsPerCarton);
                     const update = (changes: Partial<ReceiptQuantity>) => setReceiptQuantities((current) => ({
                       ...current, [item.variantId]: { ...current[item.variantId], ...changes },
                     }));
                     return <fieldset key={item.variantId} className={styles.receiptLine}>
                       <legend>{item.name} · {item.sku}</legend>
                       <p className={styles.receiptFull}>Expected <strong>{stockQuantity(expected, item.baseUnit, item.unitsPerCarton)}</strong></p>
-                      <label className={styles.receiptFull}>Different product received?
+                      <ReceivedAmount label={item.name+' · '+item.sku+' received'} product={item} value={quantities.received}
+                        change={received=>update({received,closeShortage:false})}/>
+                      <ReceivedAmount label={'Damaged within '+item.sku} product={item} value={quantities.damaged}
+                        change={damaged=>update({damaged})}/>
+                      <label className={styles.receiptFull}>Other product received instead or in addition
                         <select value={quantities.replacementVariantId ?? ''} onChange={e => update({
-                          replacementVariantId: e.target.value, replacementQtyBase: e.target.value ? expected : 0,
-                          received: e.target.value ? 0 : expected, damaged: 0, closeShortage: false,
+                          replacementVariantId:e.target.value,replacementQtyBase:0,closeShortage:false
                         })}>
-                          <option value="">No replacement</option>
+                          <option value="">None</option>
                           {catalog.filter(v => v.variantId !== item.variantId).map(v =>
                             <option key={v.variantId} value={v.variantId}>{v.name} · {v.sku}</option>)}
                         </select>
                       </label>
-                      {quantities.replacementVariantId && <label className={styles.receiptFull}>Replacement quantity (individual units)
-                        <input type="number" min={1} max={expected} required step={1} value={quantities.replacementQtyBase ?? ''}
-                          onChange={e => update({replacementQtyBase:Number(e.target.value), received:Math.max(0, expected - Number(e.target.value))})} />
-                        <small>These units replace {item.sku}. Stock will be corrected at both locations and the superadmin notified.</small>
-                      </label>}
-                      <label>{item.sku} received ({item.baseUnit}s)
-                        <input type="number" required min="0" step="1" max="2147483647" value={quantities.received}
-                          onChange={(event) => update({ received: Number(event.target.value), closeShortage: false,
-                            ...(quantities.replacementVariantId && {replacementQtyBase: Math.max(0, expected - Number(event.target.value))}) })} />
-                      </label>
-                      <label>Damaged within dispatch
-                        <input type="number" required min="0" step="1" max={accepted} value={quantities.damaged}
-                          onChange={(event) => update({ damaged: Number(event.target.value) })} />
-                      </label>
-                      {!quantities.replacementVariantId && quantities.received < expected && <label className={styles.closeShortage}>
+                      {other && <div className={styles.receiptFull}>
+                        <ReceivedAmount key={other.variantId} label={other.name+' · '+other.sku+' received'} product={other}
+                          value={quantities.replacementQtyBase ?? 0} change={replacementQtyBase=>update({replacementQtyBase,closeShortage:false})}/>
+                        <small>Enter zero for {item.name} if none arrived. Only count each item once. Both locations will be updated and the superadmin notified.</small>
+                      </div>}
+                      {pending+short>0 && <label className={styles.closeShortage}>
                         <input type="checkbox" checked={quantities.closeShortage}
-                          onChange={(event) => update({ closeShortage: event.target.checked })} />
-                        Confirm remaining {expected - accepted} as missing
+                          onChange={event=>update({closeShortage:event.target.checked})}/>
+                        Confirm {format(pending+short)} as missing
                       </label>}
-                      <div className={styles.receiptFull}>
-                        <strong>{good} into stock</strong> · {quantities.damaged + excess} into quarantine
-                        {excess > 0 && ` (${excess} excess)`}
-                        {quantities.replacementVariantId && ` · ${quantities.replacementQtyBase} replacement units into stock`}
-                        {!quantities.replacementVariantId && pending > 0 && ` · ${pending} still in transit`}
-                        {short > 0 && ` · ${short} confirmed missing`}
-                      </div>
+                      {Number.isInteger(good+excess+restored) && <div className={styles.receiptFull}>
+                        <strong>{item.name} into stock · {format(good)}</strong>
+                        {quantities.damaged+excess>0 && <div>Quarantine · {format(quantities.damaged+excess)}</div>}
+                        {restored>0 && <div>{item.name} restored at sender · {format(restored)}</div>}
+                        {other && <div>{other.name} from sender into stock · {stockQuantity(quantities.replacementQtyBase??0,other.baseUnit,other.unitsPerCarton)}</div>}
+                        {pending>0 && <div>Still in transit · {format(pending)}</div>}
+                        {short>0 && <div>Confirmed missing · {format(short)}</div>}
+                      </div>}
                     </fieldset>;
                   })}
                 </div>
