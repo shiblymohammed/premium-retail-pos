@@ -1,3 +1,4 @@
+import { stockQuantity } from '@/lib/stock-quantity';
 import type { TableData } from './report-ui';
 
 export const EXTRA_REPORTS = {
@@ -55,19 +56,19 @@ export function toReportTable(report: keyof typeof EXTRA_REPORTS, raw: unknown, 
       const requests = records(object(raw).replenishments);
       const stockRows = lowStock.map((item) => [
         'Low stock', cell(item.locationName), cell(item.productName), cell(item.sku),
-        `${cell(item.available)} ${cell(item.baseUnit)}`, cell(item.reorderLevelBase), '—',
+        stockQuantity(Number(item.available),cell(item.baseUnit),Number(item.unitsPerCarton)), stockQuantity(Number(item.reorderLevelBase), cell(item.baseUnit), Number(item.unitsPerCarton)), '—',
       ]);
       const requestRows = requests.flatMap((request) => records(request.lines).map((line) => [
         'Replenishment', route(request), at(line, 'variant', 'product', 'name'),
-        `${at(line, 'variant', 'sku')} · ${cell(request.requestNumber)}`, cell(line.availableQtyBase),
-        cell(request.status), cell(line.managerApprovedQtyBase ?? line.systemSuggestedQtyBase),
+        `${at(line, 'variant', 'sku')} · ${cell(request.requestNumber)}`, stockQuantity(Number(line.availableQtyBase),cell(line.baseUnitSnapshot),Number(line.unitsPerCarton)),
+        cell(request.status), stockQuantity(Number(line.managerApprovedQtyBase ?? line.systemSuggestedQtyBase), cell(line.baseUnitSnapshot), Number(line.unitsPerCarton)),
       ]));
       return table('Low stock & replenishment', ['Type', 'Location / route', 'Product', 'SKU / request', 'Available', 'Reorder / status', 'Suggested quantity'],
         [...stockRows, ...requestRows], `${lowStock.length} stock alerts · ${requests.length} replenishment requests`);
     }
     case 'productPerformance':
       return table('Product performance', ['Product', 'Variant', 'SKU', 'Base unit', 'Net units sold', 'Net sales', 'Available now'],
-        list.map((item) => [cell(item.product), cell(item.variant), cell(item.sku), cell(item.baseUnit), cell(item.sold), cell(item.netSales), cell(item.available)]));
+        list.map((item) => [cell(item.product), cell(item.variant), cell(item.sku), cell(item.baseUnit), cell(item.sold), cell(item.netSales), stockQuantity(Number(item.available),cell(item.baseUnit),Number(item.unitsPerCarton))]));
     case 'transferDiscrepancies': {
       const formatter = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone });
       return {

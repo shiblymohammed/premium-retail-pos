@@ -27,19 +27,11 @@ export function formatMixedUnitQuantity(quantity: number, baseUnit: string, unit
   }
   const unit = baseUnit.trim();
   if (!unit) throw new RangeError('Base unit cannot be blank');
-  const absolute = Math.abs(quantity);
-  const sign = quantity < 0 ? '-' : '';
-  const pluralUnit = pluralize(unit);
-  if (unitsPerCarton === null || absolute < unitsPerCarton) return `${sign}${absolute} ${absolute === 1 ? unit : pluralUnit}`;
-
-  const cartonCount = Math.floor(absolute / unitsPerCarton);
-  const remainder = absolute % unitsPerCarton;
-  const cartonLabel = cartonCount === 1 ? 'carton' : 'cartons';
-  const mixed = [
-    cartonCount > 0 ? `${sign}${cartonCount} ${cartonLabel}` : '',
-    remainder > 0 || cartonCount === 0 ? `${sign}${remainder} ${remainder === 1 ? unit : pluralUnit}` : '',
-  ].filter(Boolean).join(' + ');
-  return `${sign}${absolute} ${absolute === 1 ? unit : pluralUnit} = ${mixed}`;
+  const individual = `${quantity} ${Math.abs(quantity) === 1 ? unit : pluralize(unit)}`;
+  if (!unitsPerCarton || unitsPerCarton <= 1) return individual;
+  const cartons = quantity / unitsPerCarton;
+  const rounded = Number(cartons.toFixed(3));
+  return `${rounded === cartons ? '' : '≈'}${rounded} ${Math.abs(cartons) === 1 ? 'carton' : 'cartons'} · ${individual}`;
 }
 
 function pluralize(unit: string): string {

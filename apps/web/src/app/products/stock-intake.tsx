@@ -1,5 +1,6 @@
 'use client';
 
+import { stockQuantity } from '@/lib/stock-quantity';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, PackageCheck, Search } from 'lucide-react';
 import { AdminModal } from '@/components/admin';
@@ -217,7 +218,7 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
             if (!variant) return null;
             return <fieldset key={line.variantId} className={styles.intakeLine}>
               <legend>{variant.name} · {variant.sku}</legend>
-              {activeOrder && <p className={styles.intakeRemaining}>Remaining <strong>{remaining.get(line.variantId)} {variant.baseUnit ?? 'unit'}{remaining.get(line.variantId) === 1 ? '' : 's'}</strong></p>}
+              {activeOrder && <p className={styles.intakeRemaining}>Remaining <strong>{stockQuantity(remaining.get(line.variantId) ?? 0, variant.baseUnit ?? 'unit', variant.unitsPerCarton)}</strong></p>}
               {variant.unitsPerCarton > 1 && <label className={styles.formGroup}>Cartons ({variant.unitsPerCarton} each)
                 <input type="number" min="0" step="1" className={styles.modalInput} value={line.cartons} onChange={(event) => setQuantity(line.variantId, 'cartons', event.target.value)} />
               </label>}

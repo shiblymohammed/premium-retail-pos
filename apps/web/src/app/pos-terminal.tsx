@@ -1447,7 +1447,7 @@ export default function PosTerminal() {
                         <strong className="product-price">{formatMoney(product.sellingPrice)} <small>/ {product.baseUnit}</small></strong>
                       </div>
                       <div className="product-tile-actions">
-                        <span className={`stock-chip ${isNegative ? 'negative' : isLow ? 'low' : ''}`}>{stock ? <>{isNegative && <b aria-hidden="true"><TriangleAlert size={10} aria-hidden="true" /></b>}{isNegative ? 'Out of stock' : isLow ? `${stock.formattedQuantity} in stock · Low stock` : `${stock.formattedQuantity} in stock`}</> : isOnline ? 'Checking stock…' : 'Stock unavailable offline'}</span>
+                        <span className={`stock-chip ${isNegative ? 'negative' : isLow ? 'low' : ''}`}>{stock ? <>{isNegative && <b aria-hidden="true"><TriangleAlert size={10} aria-hidden="true" /></b>}{isNegative ? `${stock.formattedQuantity} · Out of stock` : isLow ? `${stock.formattedQuantity} in stock · Low stock` : `${stock.formattedQuantity} in stock`}</> : isOnline ? 'Checking stock…' : 'Stock unavailable offline'}</span>
                         <button type="button" className="tile-add-button" aria-label={`Add ${product.name} to basket`} disabled={busy || saleRetryPending || Boolean(isNegative)} onClick={() => addToCart(product, variant)}><span><Plus size="1em" className="inline-icon" aria-hidden="true" /></span><span className="tile-add-label">Add</span></button>
                       </div>
                     </article>
@@ -1498,7 +1498,7 @@ export default function PosTerminal() {
                             <span>{line.variantName} · {line.sku}</span>
                             <small>{formatMoney(line.sellingPrice * (cartonFirst ? line.unitsPerCarton : 1))} / {cartonFirst ? 'carton' : line.baseUnit}</small>
                             <small className={hasStockShortage(line) ? 'stock-warning-text' : 'basket-stock'}>
-                              {stock ? `${stock.negativeAvailable ? 'Negative stock' : 'Available'}: ${unitCount(stock.quantityBaseUnits)}` : isOnline ? 'Checking store stock…' : 'Stock unavailable offline'}
+                              {stock ? `${stock.negativeAvailable ? 'Negative stock' : 'Available'}: ${stock.formattedQuantity}` : isOnline ? 'Checking store stock…' : 'Stock unavailable offline'}
                             </small>
                           </div>
                           <button className="remove-button" disabled={busy || removingVariantId === key || saleRetryPending}

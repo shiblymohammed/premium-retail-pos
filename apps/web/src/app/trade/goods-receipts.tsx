@@ -1,5 +1,6 @@
 'use client';
 
+import { stockQuantity } from '@/lib/stock-quantity';
 import { useEffect, useState } from 'react';
 import { Feedback } from '@/components/ui/feedback';
 import { tradeRequest } from './trade-api';
@@ -67,9 +68,7 @@ export function GoodsReceipts({ locationId, token, initialSearch, embedded = fal
             <time dateTime={receipt.confirmedAt}>{new Date(receipt.confirmedAt).toLocaleDateString()}</time></summary>
           <ul>{receipt.lines.map((line) => {
             const unit = line.variant.product.baseUnit;
-            return <li key={line.id}>{line.variant.product.name} · {line.variant.sku} · {line.quantityBaseUnits} {unit}{line.quantityBaseUnits === 1 ? '' : 's'}
-              {line.cartons > 0 && ` (${line.cartons} carton${line.cartons === 1 ? '' : 's'} × ${line.unitsPerCarton ?? 1}${line.looseBaseUnits ? ` + ${line.looseBaseUnits} loose` : ''})`}
-            </li>;
+            return <li key={line.id}>{line.variant.product.name} · {line.variant.sku} · {stockQuantity(line.quantityBaseUnits, unit, line.unitsPerCarton)}</li>;
           })}</ul>
           {receipt.notes && <p>{receipt.notes}</p>}
         </details>)}

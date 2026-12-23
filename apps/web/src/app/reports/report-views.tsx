@@ -2,6 +2,7 @@
 
 /* Per-tab layouts for the Reports page. Each view = KPI strip + a visual that fits the
    report + a detail list/table. Data comes from the page's existing report datasets. */
+import { stockQuantity } from '@/lib/stock-quantity';
 import React, { useState } from 'react';
 import styles from './reports.module.css';
 import { Icon, formatMoney, formatCompactMoney, formatDay, type SalesSummary, type SalesDetails, type StockReport } from './report-ui';
@@ -273,9 +274,9 @@ export function StockView({ stock, matches }: { stock: StockReport; matches: Mat
             return [
               <span key="p" className={styles.invoiceCell}><span className={`${styles.skuBadge} ${r.negativeStock ? styles.toneRed : r.lowStock ? styles.toneAmber : styles.toneTeal}`}>{initials(r.productName)}</span><span className={styles.cellStack}><strong>{r.productName}</strong><small>{r.variantName} · <span className={styles.monoInline}>{r.sku}</span></small></span></span>,
               r.locationName,
-              <strong key="a" className={r.available < 0 ? styles.badText : ''}>{r.available} {r.baseUnit}{Math.abs(r.available) === 1 ? '' : 's'}</strong>,
-              r.cartons !== null ? `${r.cartons} ctn + ${r.looseBaseUnits} loose (${r.unitsPerCarton}/ctn)` : 'Packet only',
-              <span key="m" className={styles.rowMix} title={`Available ${r.available} · In transit ${r.inTransit} · Reserved ${r.reserved} · Quarantined ${r.quarantined}`}>
+              <strong key="a" className={r.available < 0 ? styles.badText : ''}>{stockQuantity(r.available,r.baseUnit,r.unitsPerCarton)}</strong>,
+              r.unitsPerCarton && r.unitsPerCarton > 1 ? `${r.unitsPerCarton} per carton` : 'Individual',
+              <span key="m" className={styles.rowMix} title={`Available ${stockQuantity(r.available,r.baseUnit,r.unitsPerCarton)} · In transit ${stockQuantity(r.inTransit,r.baseUnit,r.unitsPerCarton)} · Reserved ${stockQuantity(r.reserved,r.baseUnit,r.unitsPerCarton)} · Quarantined ${stockQuantity(r.quarantined,r.baseUnit,r.unitsPerCarton)}`}>
                 <i style={{ width: `${(Math.max(0, r.available) / total) * 100}%`, background: STATE_COLORS.available }} />
                 <i style={{ width: `${(r.inTransit / total) * 100}%`, background: STATE_COLORS.inTransit }} />
                 <i style={{ width: `${(r.reserved / total) * 100}%`, background: STATE_COLORS.reserved }} />

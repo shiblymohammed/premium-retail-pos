@@ -1,5 +1,6 @@
 'use client';
 
+import { stockQuantity } from '@/lib/stock-quantity';
 import type { AccessOverrides } from '@/lib/permissions';
 import { ReasonDialog, type ReasonAction } from '@/components/admin/reason-dialog';
 import { InfoHint } from '@/components/ui/info-hint';
@@ -70,13 +71,15 @@ type ReceiptDiscrepancy = {
   receiptId?: string | null; variantId: string; receivedAt: string; short: number; damaged: number; excess: number; note: string | null;
 };
 
-type ReceiptQuantity = { received: number; damaged: number; closeShortage: boolean };
+type ReceiptQuantity = { replacementVariantId?: string; replacementQtyBase?: number; received: number; damaged: number; closeShortage: boolean };
 
 interface StockTransfer {
   id: string;
   sourceLocationId: string;
   destLocationId: string;
   requestedByUserId: string;
+  sourceType: string;
+  restockLines: Array<{ variantId: string; systemSuggestedQtyBase: number; variant: { sku: string } }>;
   requestedByName?: string;
   timezone?: string;
   auditLocked?: boolean;
@@ -121,14 +124,6 @@ function Stepper({ value, onChange, label }: { value: number; onChange: (v: numb
       <button type="button" onClick={() => onChange(value + 1)} aria-label={`More ${label}`}><Icon name="plus" size={13} /></button>
     </span>
   );
-}
-
-function shipmentQuantity(quantity: number, baseUnit: string, unitsPerCarton: number) {
-  const packets = `${quantity} ${baseUnit}${quantity === 1 ? '' : 's'}`;
-  if (unitsPerCarton <= 1 || quantity < unitsPerCarton) return packets;
-  const cartons = Math.floor(quantity / unitsPerCarton);
-  const loose = quantity % unitsPerCarton;
-  return `${packets} · ${cartons} carton${cartons === 1 ? '' : 's'}${loose ? ` + ${loose} loose` : ''}`;
 }
 
 const isReceiver = (role?: string) => role === 'STAFF' || role === 'CASHIER';
@@ -188,13 +183,15 @@ const depotRequest = (request: ReplenishmentRequest) =>
 function transferTime(date: string, timeZone?: string) {
   return new Intl.DateTimeFormat('en-IN', { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date));
 }
-const hasIssues = (t: StockTransfer) => t.items.some((item) => item.damagedQtyBase + item.shortQtyBase + (item.excessQtyBase ?? 0) > 0);
+const hasIssues = (t: StockTransfer) => (!!t.dispatchedAt && t.restockLines.some(line =>
+  line.systemSuggestedQtyBase > (t.items.find(item => item.variantId === line.variantId)?.dispatchedQtyBase ?? 0))) || t.items.some((item) =>
+  (!!t.dispatchedAt && item.requestedQtyBase !== item.dispatchedQtyBase) || item.damagedQtyBase + item.shortQtyBase + (item.excessQtyBase ?? 0) > 0);
 const isWarehouse = (loc: string) => /warehouse/i.test(loc);
 const activeTransfer = (t: StockTransfer) => !['RECEIVED', 'REJECTED', 'CANCELLED'].includes(t.status);
-const packingStatuses: TransferStatus[] = ['APPROVED', 'PARTIALLY_DISPATCHED', 'PARTIALLY_RECEIVED'];
+const packingStatuses: TransferStatus[] = ['APPROVED', 'PARTIALLY_DISPATCHED'];
 const receivingStatuses: TransferStatus[] = ['DISPATCHED', 'PARTIALLY_DISPATCHED', 'PARTIALLY_RECEIVED'];
 const unitsInTransit = (t: StockTransfer) => activeTransfer(t) ? t.items.reduce((sum, item) => sum + outstandingQuantity(item), 0) : 0;
-const pendingItemQuantity = (t: StockTransfer, item: TransferItem) => !activeTransfer(t) ? 0 :
+const pendingItemQuantity = (t: StockTransfer, item: TransferItem) => !activeTransfer(t) || receivingStatuses.includes(t.status) && t.status !== 'PARTIALLY_DISPATCHED' ? 0 :
   ['DRAFT', 'PENDING_APPROVAL'].includes(t.status) ? item.requestedQtyBase : Math.max(0, item.approvedQtyBase - item.dispatchedQtyBase);
 const pendingUnits = (t: StockTransfer) => t.items.reduce((sum, item) => sum + pendingItemQuantity(t, item), 0);
 
@@ -245,6 +242,7 @@ export default function OperationsPage() {
   const [packingStockError, setPackingStockError] = useState(false);
   const [packingBalances, setPackingBalances] = useState<Record<string, number> | null>(null);
   const [replenishing, setReplenishing] = useState<ReplenishmentRequest | null>(null);
+  const [dispatchReason, setDispatchReason] = useState('');
   const [lineQuantities, setLineQuantities] = useState<Record<string, number>>({});
   const [addedVariant, setAddedVariant] = useState('');
   const [isSavingLines, setIsSavingLines] = useState(false);
@@ -334,6 +332,8 @@ export default function OperationsPage() {
       id: row.id,
       sourceLocationId: row.sourceLocationId,
       destLocationId: row.destLocationId,
+      sourceType: row.sourceLocation?.type,
+      restockLines: row.replenishmentRequest?.lines ?? [],
       requestedByUserId: typeof row.requestedByUserId === 'string' ? row.requestedByUserId : '',
       requestedByName: row.requestedBy?.employee ? `${row.requestedBy.employee.firstName} ${row.requestedBy.employee.lastName}` : row.requestedBy?.email,
       transferCode: row.transferNumber,
@@ -373,7 +373,7 @@ export default function OperationsPage() {
     const approve = role === 'SUPER_ADMIN' || (permissions['transfers.approve'] ?? manager);
     const dispatch = role === 'SUPER_ADMIN' || (permissions['transfers.dispatch'] ?? manager);
     const [products, restocks] = await Promise.all([
-      request || approve ? load('/transfers/catalog').catch(() => null) : [],
+      request || approve || (permissions['transfers.receive'] ?? role !== 'INVENTORY') ? load('/transfers/catalog').catch(() => null) : [],
       request || approve || dispatch ? load('/transfers/replenishment').catch(() => null) : [],
     ]);
     setCatalogUnavailable(products === null);
@@ -456,6 +456,19 @@ export default function OperationsPage() {
     }
   }, [replenishments]);
 
+  useEffect(() => {
+    const openTransfer = () => {
+      const hash = window.location.hash.slice(1);
+      const match = transfers.find(t => hash === `transfer-${t.id}`);
+      if (!match) return;
+      setExpanded(match.id);
+      document.getElementById(hash)?.scrollIntoView({ block: 'start' });
+    };
+    openTransfer();
+    window.addEventListener('hashchange', openTransfer);
+    return () => window.removeEventListener('hashchange', openTransfer);
+  }, [transfers]);
+
   // Escape closes modals / menus; clicking elsewhere closes the row menu
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -515,9 +528,11 @@ export default function OperationsPage() {
 
   const canApproveTransfer = useCallback((transfer: StockTransfer) => (
     canApproveTransfers && transfer.status === 'PENDING_APPROVAL'
-    && !!apiUserId && !!transfer.requestedByUserId && transfer.requestedByUserId !== apiUserId
+    && !!apiUserId && !!transfer.requestedByUserId && (transfer.requestedByUserId !== apiUserId
+      || (apiRole === 'CENTRAL_MANAGER' && transfer.sourceType === 'MAIN_WAREHOUSE')
+      || (apiRole === 'SUB_WAREHOUSE_MANAGER' && transfer.sourceType === 'SUB_WAREHOUSE'))
     && canActAt(transfer.sourceLocationId)
-  ), [canApproveTransfers, apiUserId, canActAt]);
+  ), [canApproveTransfers, apiUserId, apiRole, canActAt]);
 
   const transferActions = useMemo(() => new Map(scoped.map((transfer) => {
     const sourceAccess = canActAt(transfer.sourceLocationId);
@@ -528,7 +543,7 @@ export default function OperationsPage() {
     const canApprove = canApproveTransfer(transfer);
     const awaitingPacking = packingStatuses.includes(transfer.status) && waitingUnits > 0;
     const canDispatch = canDispatchTransfers && sourceAccess && awaitingPacking
-      && transfer.items.some((item) => item.approvedQtyBase - item.dispatchedQtyBase >= (item.cartonRequired ? item.unitsPerCarton : 1));
+      && transfer.items.some((item) => item.approvedQtyBase - item.dispatchedQtyBase > 0);
     const canReceive = canReceiveTransfers && destinationAccess && transitUnits > 0 && receivingStatuses.includes(transfer.status);
     const noStockToPack = canDispatch && transfer.hasStockToPack === false;
     const canPackNow = canDispatch && !transfer.auditLocked && !noStockToPack;
@@ -616,16 +631,20 @@ export default function OperationsPage() {
       const expected = outstandingQuantity(item);
       const quantities = receiptQuantities[item.variantId];
       return { variantId: item.variantId, expected, ...quantities, ...receiptAmounts(expected, quantities) };
-    }).filter((line) => line.received > 0 || line.closeShortage);
+    }).filter((line) => line.received > 0 || line.closeShortage || line.replacementVariantId);
     if (!lines.length) {
       setReceiveError('Enter a received quantity or close a confirmed shortage.');
+      return;
+    }
+    if (lines.some(line => line.replacementVariantId && (!line.replacementQtyBase || line.received + line.replacementQtyBase !== line.expected))) {
+      setReceiveError('The two product quantities must add up to the dispatched quantity.');
       return;
     }
     if (lines.some((line) => line.damaged > line.accepted)) {
       setReceiveError('Damaged units cannot exceed the received quantity within the dispatch.');
       return;
     }
-    if (lines.some((line) => line.damaged || line.short || line.excess) && !receiveNotes.trim()) {
+    if (lines.some((line) => line.damaged || line.short || line.excess || line.replacementVariantId) && !receiveNotes.trim()) {
       setReceiveError('Add a note to explain the discrepancy.');
       return;
     }
@@ -633,13 +652,14 @@ export default function OperationsPage() {
     setReceiveError('');
     try {
       await mutate(`/transfers/${receivingTransfer.id}/receive`, 'POST', {
-        lines: lines.map(({ variantId, expected, received, damaged, short, excess }) => ({
+        lines: lines.map(({ variantId, expected, received, damaged, short, excess, replacementVariantId, replacementQtyBase }) => ({
           variantId,
           expectedOutstandingQtyBase: expected,
           receivedQtyBase: received,
           damagedQtyBase: damaged,
           ...(short ? { shortQtyBase: short, finalizeLine: true } : {}),
-          ...((damaged || short || excess) ? { discrepancyNotes: receiveNotes.trim() } : {}),
+          ...(replacementVariantId ? { replacementVariantId, replacementQtyBase } : {}),
+          ...((damaged || short || excess || replacementVariantId) ? { discrepancyNotes: receiveNotes.trim() } : {}),
         })),
       });
       setReceivingTransfer(null);
@@ -657,23 +677,29 @@ export default function OperationsPage() {
     setLineQuantities({});
     setPackingBalances(null);
     setPackingStockError(false);
+    setDispatchReason('');
     setPacking(transfer);
   }
+
+  const shortShipment = packing && (packing.items.some(item =>
+    item.dispatchedQtyBase + (lineQuantities[item.variantId] ?? 0) < item.requestedQtyBase)
+    || packing.restockLines.some(line => line.systemSuggestedQtyBase >
+      (packing.items.find(item => item.variantId === line.variantId)?.dispatchedQtyBase ?? 0) + (lineQuantities[line.variantId] ?? 0)));
 
   async function confirmPacking(event: FormEvent) {
     event.preventDefault();
     if (!packing || isSavingLines) return;
     const lines = packing.items.filter((item) => lineQuantities[item.variantId] > 0).map((item) => ({
       variantId: item.variantId,
-      ...(item.cartonRequired ? { cartons: lineQuantities[item.variantId] } : { looseBaseUnits: lineQuantities[item.variantId] }),
+      looseBaseUnits: lineQuantities[item.variantId],
     }));
     if (!lines.length) { setLineError('Enter the quantity packed for at least one product.'); return; }
     setIsSavingLines(true);
     setLineError('');
     try {
-      await mutate(`/transfers/${packing.id}/dispatch`, 'POST', { lines });
+      await mutate(`/transfers/${packing.id}/dispatch`, 'POST', { lines, reason: dispatchReason.trim() || undefined });
       setPacking(null);
-      setNotice('Packed quantities dispatched. Any approved balance remains open.');
+      setNotice('Final shipment sent. The transfer closes when the destination confirms delivery.');
     } catch (error) {
       setLineError(error instanceof Error ? error.message : 'Could not dispatch this transfer.');
     } finally {
@@ -890,7 +916,7 @@ export default function OperationsPage() {
         item.looseUnits, item.requestedQtyBase, item.approvedQtyBase, item.dispatchedQtyBase,
         activeTransfer(t) ? outstandingQuantity(item) : 0, pendingItemQuantity(t, item),
         item.receivedQtyBase - item.damagedQtyBase, item.damagedQtyBase, item.shortQtyBase, item.excessQtyBase ?? 0,
-        notes.join('\n') || item.discrepancyNotes || ''];
+        [t.notes, notes.join('\n') || item.discrepancyNotes].filter(Boolean).join('\n')];
     }));
     downloadCsv(header, rows, list.length === 1 ? `${list[0].transferCode}.csv` : `transfers-${new Date().toISOString().slice(0, 10)}.csv`);
     setNotice(`Exported ${list.length} transfer${list.length === 1 ? '' : 's'} to CSV.`);
@@ -1065,14 +1091,14 @@ export default function OperationsPage() {
             const { canSubmit, canApprove, canPackNow, canReceiveNow, awaitingPacking, transitUnits, waitingUnits, paused, noStockToPack } = transferActions.get(t.id)!;
             const nextSteps = [
               t.status === 'DRAFT' ? 'Submit · requesting manager' : null,
-              t.status === 'PENDING_APPROVAL' ? `Approve · another manager at ${t.sourceLocation}` : null,
+              t.status === 'PENDING_APPROVAL' ? `Approve · manager at ${t.sourceLocation}` : null,
               noStockToPack ? 'No stock to pack' : null,
               awaitingPacking && !noStockToPack ? canPackNow ? `Pack · ${t.sourceLocation}` : `Awaiting packing at ${t.sourceLocation}` : null,
               transitUnits > 0 ? `Receive · authorized team at ${t.destLocation}` : null,
             ].filter(Boolean);
             return (
               <Fragment key={t.id}>
-                <li className={`${styles.row} ${isOpen ? styles.rowOpen : ''}`}>
+                <li id={`transfer-${t.id}`} className={`${styles.row} ${isOpen ? styles.rowOpen : ''}`}>
                   <button type="button" className={styles.rowMain} onClick={() => setExpanded(isOpen ? null : t.id)} aria-expanded={isOpen}>
                     <span className={`${styles.rowIcon} ${styles[`icon_${issues ? 'issue' : meta.tone}`]}`}><Icon name={t.status === 'RECEIVED' ? 'inbox' : transitUnits > 0 ? 'truck' : 'clock'} size={17} /></span>
                     <span className={styles.rowTitle}>
@@ -1089,11 +1115,11 @@ export default function OperationsPage() {
 
                   <span className={`${styles.items} ${styles.right}`}>
                     <strong>{t.items.length === 1
-                      ? shipmentQuantity(t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton)
+                      ? stockQuantity(t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton)
                       : `${t.status === 'RECEIVED' ? t.receipt?.good ?? 0 : transitUnits} units`} {t.status === 'RECEIVED' ? 'received good' : 'in transit'}</strong>
-                    {waitingUnits > 0 && <small>{t.items.length === 1 ? shipmentQuantity(waitingUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton) : `${waitingUnits} units`} {awaitingPacking ? 'to pack' : 'to approve'}</small>}
+                    {waitingUnits > 0 && <small>{t.items.length === 1 ? stockQuantity(waitingUnits, t.items[0].baseUnit, t.items[0].unitsPerCarton) : `${waitingUnits} units`} {awaitingPacking ? 'to pack' : 'to approve'}</small>}
                     <small>{t.items.length === 1
-                      ? shipmentQuantity(t.items[0].requestedQtyBase, t.items[0].baseUnit, t.items[0].unitsPerCarton) + ' requested'
+                      ? stockQuantity(t.items[0].requestedQtyBase, t.items[0].baseUnit, t.items[0].unitsPerCarton) + ' requested'
                       : `${t.items.length} products · view quantities`}</small>
                   </span>
 
@@ -1101,7 +1127,7 @@ export default function OperationsPage() {
 
                   <span className={styles.rowActions}>
                     {canSubmit && <button type="button" className={styles.actionButton} onClick={() => submitTransfer(t)}>Submit</button>}
-                    {t.status === 'PENDING_APPROVAL' && (canApprove ? <button type="button" className={styles.actionButton} onClick={() => approveTransfer(t)}>Approve</button> : <small>Waiting for another manager</small>)}
+                    {t.status === 'PENDING_APPROVAL' && (canApprove ? <button type="button" className={styles.actionButton} onClick={() => approveTransfer(t)}>Approve</button> : <small>Awaiting source approval</small>)}
                     {paused && <small role="status">Paused for stock count</small>}
                     {canPackNow && <button type="button" className={styles.actionButton} onClick={() => openPacking(t)}>Confirm packing</button>}
                     {canReceiveNow && <button type="button" className={styles.actionButton} onClick={() => openReceive(t)}>Receive</button>}
@@ -1141,7 +1167,7 @@ export default function OperationsPage() {
                                 Packed: item.dispatchedQtyBase, 'In transit': activeTransfer(t) ? outstandingQuantity(item) : 0,
                                 'Received good': item.receivedQtyBase - item.damagedQtyBase,
                                 Damaged: item.damagedQtyBase, Missing: item.shortQtyBase, Excess: item.excessQtyBase ?? 0,
-                              }).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{shipmentQuantity(value, item.baseUnit, item.unitsPerCarton)}</dd></div>)}
+                              }).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{stockQuantity(value, item.baseUnit, item.unitsPerCarton)}</dd></div>)}
                             </dl>
                             {(t.receiptDiscrepancies ?? []).filter((event) => event.variantId === item.variantId).map((event, index) =>
                               <p className={styles.receiptNote} key={event.receiptId ?? index}>
@@ -1215,7 +1241,7 @@ export default function OperationsPage() {
               <span className={styles.rowTitle}><strong>{request.requestNumber}</strong><small>{request.sourceLocation.name} <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /> {request.destLocation.name}</small></span>
               <details className={styles.restockItems}><summary>{request.lines.length} product{request.lines.length === 1 ? '' : 's'}</summary>
                 <ul>{request.lines.map((line) => <li key={line.variantId}><strong>{line.variant?.product?.name ?? line.variant?.sku ?? 'Product'}</strong>
-                  <small>{shipmentQuantity(line.managerApprovedQtyBase ?? line.systemSuggestedQtyBase, line.baseUnitSnapshot ?? 'unit', line.unitsPerCarton ?? 0)}</small></li>)}</ul>
+                  <small>{stockQuantity(line.managerApprovedQtyBase ?? line.systemSuggestedQtyBase, line.baseUnitSnapshot ?? 'unit', line.unitsPerCarton ?? 0)}</small></li>)}</ul>
               </details>
               <div>
                 <span className={`${styles.status} ${isDraft || transferDraft || pendingTransferApproval ? styles.pending : request.status === 'REJECTED' ? styles.rejected : styles.received}`}><i />{requestStatus}</span>
@@ -1238,29 +1264,28 @@ export default function OperationsPage() {
         <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="transfer-quantities-title">
           <header className={styles.modalHead}>
             <div><h2 id="transfer-quantities-title">{packing ? `Confirm packing for ${packing.transferCode}` : `Review ${replenishing?.requestNumber}`}</h2>
-              <p>{packing ? 'Enter what was actually packed. The remaining quantities stay open.' : replenishing?.depotAuthorizedAt ? 'Review the depot’s authorized quantities before releasing the transfer for packing.' : 'Review the requested quantities and make any adjustments before approving.'}</p></div>
+              <p>{packing ? 'Enter the actual quantities. Unsent units stay here. This is the only shipment for this transfer.' : replenishing?.depotAuthorizedAt ? 'Review the depot’s authorized quantities before releasing the transfer for packing.' : 'Review the requested quantities and make any adjustments before approving.'}</p></div>
           </header>
           <form onSubmit={packing ? confirmPacking : approveReplenishment}>
             <div className={styles.modalBody}>
               {packing ? packing.items.map((item) => {
-                const ratio = item.cartonRequired ? item.unitsPerCarton : 1;
-                const remaining = Math.floor((item.approvedQtyBase - item.dispatchedQtyBase) / ratio);
-                const unit = item.cartonRequired ? 'cartons' : `${item.baseUnit}s`;
-                const availableBase = packingBalances ? Math.max(0, packingBalances[item.variantId] ?? 0) : null;
-                const available = availableBase === null ? null : Math.floor(availableBase / ratio);
-                if (remaining <= 0 || (item.cartonRequired && ratio <= 1)) return null;
+                const ratio = item.unitsPerCarton;
+                const remaining = item.approvedQtyBase - item.dispatchedQtyBase;
+                const unit = `${item.baseUnit}s`;
+                const available = packingBalances ? Math.max(0, packingBalances[item.variantId] ?? 0) : null;
+                if (remaining <= 0) return null;
                 const quantity = lineQuantities[item.variantId] ?? 0;
                 return <section className={styles.packingLine} key={item.variantId}>
                   <header><strong>{item.name}</strong><small>{item.sku}{item.cartonRequired ? ` · ${ratio} ${item.baseUnit}s per carton` : ''}</small></header>
-                  <dl><div><dt>Left to pack</dt><dd>{shipmentQuantity(remaining * ratio, item.baseUnit, ratio)}</dd></div>
-                    <div><dt>Available to pack</dt><dd>{available === null ? packingStockError ? 'Checked on dispatch' : 'Checking stock…' : shipmentQuantity(availableBase ?? 0, item.baseUnit, ratio)}</dd></div></dl>
-                  {availableBase !== null && availableBase > 0 && available === 0 && <small>No full carton available.</small>}
+                  <dl><div><dt>Left to pack</dt><dd>{stockQuantity(remaining, item.baseUnit, ratio)}</dd></div>
+                    <div><dt>Available to pack</dt><dd>{available === null ? packingStockError ? 'Checked on dispatch' : 'Checking stock…' : stockQuantity(available, item.baseUnit, ratio)}</dd></div></dl>
+
                   <label className={styles.field}><span>Packed {unit}</span>
                     <input type="number" inputMode="numeric" min="0" max={available === null ? remaining : Math.min(available, remaining)} step="1"
                       disabled={isSavingLines || (available === null && !packingStockError) || available === 0} value={quantity || ''} placeholder="0"
                       onChange={(event) => setLineQuantities((current) => ({ ...current, [item.variantId]: Number(event.target.value) }))} />
                   </label>
-                  {quantity > 0 && item.cartonRequired && <small>Dispatching {shipmentQuantity(quantity * ratio, item.baseUnit, ratio)}</small>}
+                  {quantity > 0 && item.cartonRequired && <small>Dispatching {stockQuantity(quantity, item.baseUnit, ratio)}</small>}
                 </section>;
               }) : replenishing && (() => {
                 const choices = catalog.filter((variant) => !(variant.variantId in lineQuantities));
@@ -1285,6 +1310,11 @@ export default function OperationsPage() {
                   }}>Add product</button></>}
                 </>;
               })()}
+              {shortShipment && <label className={styles.field}><span>Reason for short shipment</span>
+                <textarea required rows={2} maxLength={1000} value={dispatchReason} placeholder="Explain why fewer items are being sent"
+                  onChange={e => setDispatchReason(e.target.value)} />
+                <small>The superadmin will receive the quantities and reason.</small>
+              </label>}
               {lineError && <Feedback tone="error">{lineError}</Feedback>}
             </div>
             <footer className={styles.modalFoot}>
@@ -1319,16 +1349,32 @@ export default function OperationsPage() {
                     }));
                     return <fieldset key={item.variantId} className={styles.receiptLine}>
                       <legend>{item.name} · {item.sku}</legend>
-                      <p className={styles.receiptFull}>Expected <strong>{shipmentQuantity(expected, item.baseUnit, item.unitsPerCarton)}</strong></p>
-                      <label>Actually received ({item.baseUnit}s)
+                      <p className={styles.receiptFull}>Expected <strong>{stockQuantity(expected, item.baseUnit, item.unitsPerCarton)}</strong></p>
+                      <label className={styles.receiptFull}>Different product received?
+                        <select value={quantities.replacementVariantId ?? ''} onChange={e => update({
+                          replacementVariantId: e.target.value, replacementQtyBase: e.target.value ? expected : 0,
+                          received: e.target.value ? 0 : expected, damaged: 0, closeShortage: false,
+                        })}>
+                          <option value="">No replacement</option>
+                          {catalog.filter(v => v.variantId !== item.variantId).map(v =>
+                            <option key={v.variantId} value={v.variantId}>{v.name} · {v.sku}</option>)}
+                        </select>
+                      </label>
+                      {quantities.replacementVariantId && <label className={styles.receiptFull}>Replacement quantity (individual units)
+                        <input type="number" min={1} max={expected} required step={1} value={quantities.replacementQtyBase ?? ''}
+                          onChange={e => update({replacementQtyBase:Number(e.target.value), received:Math.max(0, expected - Number(e.target.value))})} />
+                        <small>These units replace {item.sku}. Stock will be corrected at both locations and the superadmin notified.</small>
+                      </label>}
+                      <label>{item.sku} received ({item.baseUnit}s)
                         <input type="number" required min="0" step="1" max="2147483647" value={quantities.received}
-                          onChange={(event) => update({ received: Number(event.target.value), closeShortage: false })} />
+                          onChange={(event) => update({ received: Number(event.target.value), closeShortage: false,
+                            ...(quantities.replacementVariantId && {replacementQtyBase: Math.max(0, expected - Number(event.target.value))}) })} />
                       </label>
                       <label>Damaged within dispatch
                         <input type="number" required min="0" step="1" max={accepted} value={quantities.damaged}
                           onChange={(event) => update({ damaged: Number(event.target.value) })} />
                       </label>
-                      {quantities.received < expected && <label className={styles.closeShortage}>
+                      {!quantities.replacementVariantId && quantities.received < expected && <label className={styles.closeShortage}>
                         <input type="checkbox" checked={quantities.closeShortage}
                           onChange={(event) => update({ closeShortage: event.target.checked })} />
                         Confirm remaining {expected - accepted} as missing
@@ -1336,14 +1382,15 @@ export default function OperationsPage() {
                       <div className={styles.receiptFull}>
                         <strong>{good} into stock</strong> · {quantities.damaged + excess} into quarantine
                         {excess > 0 && ` (${excess} excess)`}
-                        {pending > 0 && ` · ${pending} still in transit`}
+                        {quantities.replacementVariantId && ` · ${quantities.replacementQtyBase} replacement units into stock`}
+                        {!quantities.replacementVariantId && pending > 0 && ` · ${pending} still in transit`}
                         {short > 0 && ` · ${short} confirmed missing`}
                       </div>
                     </fieldset>;
                   })}
                 </div>
 
-                <label className={styles.field}><span>Note</span><textarea rows={2} maxLength={1000} value={receiveNotes} onChange={(e) => setReceiveNotes(e.target.value)} placeholder="e.g. 1 carton crushed, 2 units missing" /></label>
+                <label className={styles.field}><span>Reason for any discrepancy or replacement</span><textarea rows={2} maxLength={1000} value={receiveNotes} onChange={(e) => setReceiveNotes(e.target.value)} placeholder="e.g. 1 carton crushed, 2 units missing" /></label>
                 {receiveError && <p className={styles.formError}><Icon name="alert" size={14} /> {receiveError}</p>}
               </div>
               <div className={styles.modalFoot}>
@@ -1429,7 +1476,7 @@ export default function OperationsPage() {
                             <div className={styles.productQty}>
                               {p.unitsPerCarton > 1 && <label><small>Cartons</small><Stepper value={q.cartons} onChange={(v) => setQty(p.sku, 'cartons', v)} label={`cartons of ${p.name}`} /></label>}
                               {p.unitsPerCarton <= 1 && <label><small>Loose</small><Stepper value={q.loose} onChange={(v) => setQty(p.sku, 'loose', v)} label={`loose units of ${p.name}`} /></label>}
-                              <span className={styles.qtyTotal}><small>Total</small><b>{shipmentQuantity(q.cartons * p.unitsPerCarton + (p.unitsPerCarton > 1 ? 0 : q.loose), p.baseUnit, p.unitsPerCarton)}</b></span>
+                              <span className={styles.qtyTotal}><small>Total</small><b>{stockQuantity(q.cartons * p.unitsPerCarton + (p.unitsPerCarton > 1 ? 0 : q.loose), p.baseUnit, p.unitsPerCarton)}</b></span>
                             </div>
                           )}
                         </div>

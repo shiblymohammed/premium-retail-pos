@@ -202,7 +202,7 @@ export class ReportsService {
     const start = utcTimestamp(from);
     const cutoff = utcTimestamp(to);
     return this.prisma.$queryRaw<Array<{
-      product: string; variant: string; sku: string; baseUnit: string; sold: string; netSales: string; available: string;
+      product: string; variant: string; sku: string; baseUnit: string; unitsPerCarton: number | null; sold: string; netSales: string; available: string;
     }>>(Prisma.sql`
       WITH sales AS (
         SELECT sl."id", sl."variant_id", sl."quantity_base_units", sl."line_total"
@@ -236,7 +236,7 @@ export class ReportsService {
         WHERE "location_id" IN (${Prisma.join(locationIds)}) AND "stock_state" = 'AVAILABLE'
         GROUP BY "variant_id"
       )
-      SELECT p."name" AS "product", v."name" AS "variant", v."sku", p."base_unit" AS "baseUnit",
+      SELECT p."name" AS "product", v."name" AS "variant", v."sku", p."base_unit" AS "baseUnit", p."units_per_carton" AS "unitsPerCarton",
         COALESCE(s."units", 0)::text AS "sold", COALESCE(s."revenue", 0)::text AS "netSales",
         COALESCE(stock."units", 0)::text AS "available"
       FROM "variants" v
@@ -321,7 +321,7 @@ export class ReportsService {
         line.variantId === movement.variantId && line.quantityBaseUnits === Math.abs(movement.quantityBaseUnits)) : undefined;
       return {
         ...movement,
-        formattedQuantity: formatMixedUnitQuantity(movement.quantityBaseUnits, movement.variant.product.baseUnit, saleLine?.conversionRatioUsed ?? null),
+        formattedQuantity: formatMixedUnitQuantity(movement.quantityBaseUnits, movement.variant.product.baseUnit, saleLine?.conversionRatioUsed ?? movement.variant.product.unitsPerCarton ?? null),
         transferRoute: transferById.get(reference) ?? null,
         documentNumber: documentById.get(reference) ?? null,
       };
@@ -499,7 +499,7 @@ export class ReportsService {
     }) : [];
     const discrepancies = actor.role === Role.SUPER_ADMIN || actor.role === Role.STORE_MANAGER
       ? await this.prisma.inAppNotification.findMany({
-        where: { userId: actor.userId, type: 'DRAWER_MISMATCH', ...(actor.role === Role.STORE_MANAGER
+        where: { userId: actor.userId, type: actor.role === Role.SUPER_ADMIN ? { in: ['DRAWER_MISMATCH', 'TRANSFER_EXCEPTION'] } : 'DRAWER_MISMATCH', ...(actor.role === Role.STORE_MANAGER
           ? { OR: locations.map(id => ({ dedupeKey: { startsWith: `drawer:${id}:` } })) } : {}) },
         orderBy: { createdAt: 'desc' }, take: 50,
       }) : [];

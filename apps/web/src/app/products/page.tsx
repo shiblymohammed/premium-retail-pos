@@ -1,5 +1,6 @@
 'use client';
 
+import { stockQuantity } from '@/lib/stock-quantity';
 import { AdminActionMenu } from '@/components/admin/admin-action-menu';
 import { useAccess } from '@/lib/permissions';
 import { downloadCsv } from '@/lib/report-download';
@@ -75,12 +76,6 @@ interface ProductItem {
 function unitCount(quantity: number, unit: string) {
   const plural = /[^aeiou]y$/i.test(unit) ? `${unit.slice(0, -1)}ies` : `${unit}${/(s|x|z|ch|sh)$/i.test(unit) ? 'es' : 's'}`;
   return `${quantity} ${Math.abs(quantity) === 1 ? unit : plural}`;
-}
-
-function cartonEquivalent(product: ProductItem) {
-  const { cartons, loose } = product.availableStock;
-  return [cartons > 0 ? unitCount(cartons, 'carton') : '', loose > 0 ? unitCount(loose, product.baseUnit) : '']
-    .filter(Boolean).join(' + ');
 }
 
 type SortKey = 'name' | 'sku' | 'price' | 'stock' | 'category' | 'status';
@@ -783,13 +778,13 @@ export default function ProductsPage() {
                     </div>
 
                     <div className={styles.stockCell}>
-                      <span className={styles.withIcon}><Icon name="package" size={14} /><b className={isNegative ? styles.negative : ''}>{unitCount(product.totalUnits, product.baseUnit)}</b></span>
-                      {isNegative ? <small>Deficit · reconcile ledger</small> : product.availableStock.cartons > 0 && <small>Equivalent to {cartonEquivalent(product)}</small>}
+                      <span className={styles.withIcon}><Icon name="package" size={14} /><b className={isNegative ? styles.negative : ''}>{stockQuantity(product.totalUnits, product.baseUnit, product.unitsPerCarton)}</b></span>
+                      {isNegative && <small>Deficit · reconcile ledger</small>}
                     </div>
 
                     <div className={styles.pipelineCell}>
-                      <span className={product.inTransit > 0 ? styles.transitText : styles.mutedText}><Icon name="truck" size={13} /> {product.inTransit > 0 ? `+${product.inTransit}` : '0'} in transit</span>
-                      <small>{product.reserved} reserved{product.quarantined ? ` · ${product.quarantined} held` : ''}</small>
+                      <span className={product.inTransit > 0 ? styles.transitText : styles.mutedText}><Icon name="truck" size={13} /> {stockQuantity(product.inTransit, product.baseUnit, product.unitsPerCarton)} in transit</span>
+                      <small>{stockQuantity(product.reserved, product.baseUnit, product.unitsPerCarton)} reserved{product.quarantined ? ` · ${stockQuantity(product.quarantined, product.baseUnit, product.unitsPerCarton)} held` : ''}</small>
                     </div>
 
                     <div className={styles.priceCell}>
@@ -835,11 +830,11 @@ export default function ProductsPage() {
                       <small>{product.variant}</small>
                     </div>
                     <div className={styles.gridFigures}>
-                      <div><small>On hand</small><b className={isNegative ? styles.negative : ''}>{unitCount(product.totalUnits, product.baseUnit)}</b></div>
-                      <div><small>In transit</small><b className={product.inTransit ? styles.transitText : ''}>+{product.inTransit}</b></div>
+                      <div><small>On hand</small><b className={isNegative ? styles.negative : ''}>{stockQuantity(product.totalUnits, product.baseUnit, product.unitsPerCarton)}</b></div>
+                      <div><small>In transit</small><b className={product.inTransit ? styles.transitText : ''}>{stockQuantity(product.inTransit, product.baseUnit, product.unitsPerCarton)}</b></div>
                       <div><small>Price</small><b>{formatPrice(product.price)}</b>{canSeeCost && product.purchasePrice !== undefined && <small>{product.acquisitionCost ? `Acquisition cost ${new Intl.NumberFormat('en-IN', { style: 'currency', currency: product.acquisitionCost.currency }).format(Number(product.acquisitionCost.unitCost))} · PO ${product.acquisitionCost.orderNumber}` : product.purchasePrice ? `Catalog cost ${formatPrice(product.purchasePrice)}` : 'Catalog cost unset'}</small>}</div>
                     </div>
-                    <div className={styles.gridHealth}><Gauge product={product} />{product.availableStock.cartons > 0 && <span>Equivalent to {cartonEquivalent(product)}</span>}</div>
+                    <div className={styles.gridHealth}><Gauge product={product} /></div>
                     <div className={styles.gridFoot}>
                       <span className={styles.withIcon}><Icon name="mapPin" size={12} />{product.location}</span>
                       <button type="button" onClick={openReplenish} className={styles.smallPrimary}><Icon name="truck" size={13} /> Transfers</button>

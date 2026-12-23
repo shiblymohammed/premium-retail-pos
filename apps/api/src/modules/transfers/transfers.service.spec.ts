@@ -3,11 +3,12 @@ import { TransfersService } from './transfers.service';
 
 describe('TransfersService approval', () => {
   it.each([Role.CENTRAL_MANAGER, Role.SUB_WAREHOUSE_MANAGER])(
-    'requires a different approver for a transfer requested by a %s',
+    'allows self-approval at the assigned warehouse for a %s',
     async (role) => {
       const requester = { userId: 'requesting-manager', role, locationIds: ['warehouse'] };
       const transfer = {
         sourceLocationId: 'warehouse',
+        sourceLocation: { type: role === Role.CENTRAL_MANAGER ? LocationType.MAIN_WAREHOUSE : LocationType.SUB_WAREHOUSE },
         requestedByUserId: requester.userId,
         status: TransferStatus.PENDING_APPROVAL,
         lines: [{ id: 'line-1', variantId: 'variant-1', requestedQtyBase: 10, unitsPerCarton: 10, cartonRequired: true }],
@@ -32,10 +33,12 @@ describe('TransfersService approval', () => {
       const service = new TransfersService(prisma as any, {} as any);
       const dto = { lines: [{ variantId: 'variant-1', approvedQtyBase: 10 }] };
 
+      await expect(service.approveTransfer('transfer-1', dto, { ...requester, role: Role.STORE_MANAGER }, 'retail-approval'))
+        .rejects.toThrow('Only the manager');
+      await expect(service.approveTransfer('transfer-1', dto, { ...requester, permissionOverrides: {'transfers.approve': false} }, 'denied-approval'))
+        .rejects.toThrow();
       await expect(service.approveTransfer('transfer-1', dto, requester, 'requester-approval'))
-        .rejects.toThrow('The requester cannot approve their own transfer');
-      expect(tx.transferLine.update).not.toHaveBeenCalled();
-      expect(tx.transfer.update).not.toHaveBeenCalled();
+        .resolves.toMatchObject({ status: TransferStatus.APPROVED, approvedByUserId: requester.userId });
 
       const superAdmin = { userId: 'owner', role: Role.SUPER_ADMIN, locationIds: [] };
       await expect(service.approveTransfer('transfer-1', dto, superAdmin, 'owner-approval'))

@@ -1,5 +1,6 @@
 'use client';
 
+import { stockQuantity } from '@/lib/stock-quantity';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Feedback } from '@/components/ui/feedback';
 import { money } from '../staff-records/records-api';
@@ -117,7 +118,7 @@ export function PurchaseOrders({ view, token, locationId, locationName, catalogu
                   onChange={(event) => updateLine(variantId, { unitCost: event.target.value })} /></label>
                 <button type="button" className="admin-secondary" onClick={() => setLines((values) => values.filter((item) => item.item.variantId !== variantId))}>Remove line</button>
               </div>
-              <p>{baseQuantity(line)} {baseUnit}{baseQuantity(line) === 1 ? '' : 's'} total</p>
+              <p>{stockQuantity(baseQuantity(line), baseUnit, unitsPerCarton)} total</p>
             </fieldset>;
           })}
         </fieldset>
@@ -147,8 +148,9 @@ export function PurchaseOrders({ view, token, locationId, locationName, catalogu
         <div className={styles.scroll}><table>
           <thead><tr><th>Product</th><th>Ordered</th><th>Received</th><th>Outstanding</th><th>Unit cost</th></tr></thead>
           <tbody>{order.lines.map((line) => <tr key={line.variantId}>
-            <td>{line.variant.product.name} · {line.variant.sku}</td><td>{line.quantity} {line.variant.product.baseUnit}{line.quantity === 1 ? '' : 's'}</td>
-            <td>{arrived.get(line.variantId) ?? 0}</td><td>{line.quantity - (arrived.get(line.variantId) ?? 0)}</td><td>{money(line.unitCost, order.currency)}</td>
+            <td>{line.variant.product.name} · {line.variant.sku}</td>{[line.quantity, arrived.get(line.variantId) ?? 0, line.quantity - (arrived.get(line.variantId) ?? 0)].map((qty, index) =>
+              <td key={index}>{stockQuantity(qty, line.variant.product.baseUnit, line.variant.product.unitsPerCarton)}</td>)}
+            <td>{money(line.unitCost, order.currency)}</td>
           </tr>)}</tbody>
         </table></div>
         <p className={styles.muted}>Goods receipts · {order.receipts.map((receipt) => receipt.receiptNumber).join(', ') || 'None recorded'}</p>

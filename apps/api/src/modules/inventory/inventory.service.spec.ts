@@ -30,7 +30,7 @@ describe('InventoryService ledger balances', () => {
       {
         ...row,
         quantityBaseUnits: -27,
-        formattedQuantity: '-27 packets = -2 cartons + -7 packets',
+        formattedQuantity: '-2.7 cartons · -27 packets',
         negativeAvailable: true,
         warning: 'WARNING: Available stock is below zero. Confirm the physical stock before proceeding.',
       },
@@ -38,7 +38,7 @@ describe('InventoryService ledger balances', () => {
         ...row,
         stockState: StockState.IN_TRANSIT,
         quantityBaseUnits: 0,
-        formattedQuantity: '0 packets',
+        formattedQuantity: '0 cartons · 0 packets',
       },
     ]);
   });
@@ -78,7 +78,7 @@ describe('InventoryService ledger balances', () => {
     });
     expect(result).toEqual(expect.objectContaining({
       balanceBaseUnits: -2,
-      formattedBalance: '-2 packets',
+      formattedBalance: "-0.2 cartons · -2 packets",
       negativeAvailable: true,
       type: MovementType.STOCK_ADJUSTMENT,
       actorId: 'user-id',

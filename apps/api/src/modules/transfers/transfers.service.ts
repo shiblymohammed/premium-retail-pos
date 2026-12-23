@@ -11,11 +11,12 @@ import { LocationType, MovementType, Prisma, ReplenishmentStatus, Role, StockSta
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { receiptDiscrepancies } from './receipt-discrepancies';
-import { convertToBaseUnits } from '../products/unit-conversion';
+import { convertToBaseUnits, formatMixedUnitQuantity } from '../products/unit-conversion';
 import {
   ApproveReplenishmentDto,
   ApproveTransferDto,
   CreateTransferDto,
+  DispatchTransferDto,
   ReceiveTransferDto,
   TransferQuantityDto,
 } from './dto';
@@ -33,7 +34,7 @@ const MANAGER_ROLES: Role[] = [
 ];
 const STORE_RECEIPT_ROLES: Role[] = [Role.STAFF, Role.CASHIER];
 const STORE_DELIVERY_STATUSES: TransferStatus[] = [TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_DISPATCHED, TransferStatus.PARTIALLY_RECEIVED, TransferStatus.RECEIVED];
-const PACKING_STATUSES: TransferStatus[] = [TransferStatus.APPROVED, TransferStatus.PARTIALLY_DISPATCHED, TransferStatus.PARTIALLY_RECEIVED];
+const PACKING_STATUSES: TransferStatus[] = [TransferStatus.APPROVED, TransferStatus.PARTIALLY_DISPATCHED];
 const TERMINAL_TRANSFER_STATUSES: TransferStatus[] = [
   TransferStatus.RECEIVED,
   TransferStatus.CANCELLED,
@@ -387,8 +388,9 @@ export class TransfersService {
 
   async listTransferCatalog(actor: TransferActor) {
     const manager = MANAGER_ROLES.includes(actor.role as Role);
-    if (!can(actor, 'transfers.request', manager || actor.role === Role.INVENTORY) && !can(actor, 'transfers.approve', manager)) {
-      throw new ForbiddenException('Transfer requests or approval access is required to view transfer products');
+    if (!can(actor, 'transfers.request', manager || actor.role === Role.INVENTORY) && !can(actor, 'transfers.approve', manager)
+      && !can(actor, 'transfers.receive', manager || STORE_RECEIPT_ROLES.includes(actor.role as Role))) {
+      throw new ForbiddenException('Transfer access is required to view transfer products');
     }
     const variants = await this.prisma.variant.findMany({
       where: { isActive: true, product: { isActive: true } },
@@ -521,7 +523,7 @@ export class TransfersService {
       ...transfer,
       receiptDiscrepancies: historyByTransfer.get(transfer.id) ?? [],
       hasStockToPack: packableTransfers.has(transfer.id) ? transfer.lines.some((line) => {
-        const minimum = line.cartonRequired ? (line.unitsPerCarton ?? 1) : 1;
+        const minimum = 1;
         const remaining = (line.approvedQtyBase ?? 0) - (line.dispatchedQtyBase ?? 0);
         return remaining >= minimum && (stockByLocation.get(transfer.sourceLocationId)?.get(line.variantId) ?? 0) >= minimum;
       }) : undefined,
@@ -546,7 +548,11 @@ export class TransfersService {
     return this.updateTransferInTransaction(id, idempotencyKey, 'POST', `/transfers/${id}/approve`, actor, dto, async (tx, transfer) => {
       this.assertLocationAccess(actor, transfer.sourceLocationId);
       if (transfer.status !== TransferStatus.PENDING_APPROVAL) throw new ConflictException('Only a pending transfer can be approved');
-      if (transfer.requestedByUserId === actor.userId) throw new ForbiddenException('The requester cannot approve their own transfer');
+      const warehouseManager = (actor.role === Role.CENTRAL_MANAGER && transfer.sourceLocation.type === LocationType.MAIN_WAREHOUSE)
+        || (actor.role === Role.SUB_WAREHOUSE_MANAGER && transfer.sourceLocation.type === LocationType.SUB_WAREHOUSE);
+      if (transfer.requestedByUserId === actor.userId && !warehouseManager) {
+        throw new ForbiddenException('Only the manager of the sending warehouse can approve their own transfer');
+      }
       const approved = this.uniqueByVariant(dto.lines, 'approved transfer line');
       if (approved.size !== transfer.lines.length || transfer.lines.some((line) => !approved.has(line.variantId))) {
         throw new BadRequestException('Approval must include exactly one quantity for every transfer line');
@@ -586,12 +592,26 @@ export class TransfersService {
     });
   }
 
-  async dispatchTransfer(id: string, dto: { lines: TransferQuantityDto[] }, actor: TransferActor, idempotencyKey: string | undefined) {
+  private async logException(tx: Tx, transfer: { id: string; transferNumber: string; notes: string | null;
+    sourceLocation: { name: string }; destLocation: { name: string } }, actor: TransferActor,
+    title: string, details: string[], reason: string) {
+    const event = await tx.auditEvent.create({ data: { actorId: actor.userId, action: 'TRANSFER_EXCEPTION',
+      targetEntity: 'Transfer', targetId: transfer.id, afterValue: JSON.stringify({title, details}), reason } });
+    const message = `${transfer.sourceLocation.name} → ${transfer.destLocation.name} · ${details.join('; ')} · Reason: ${reason}`;
+    const admins = await tx.user.findMany({ where: { role: Role.SUPER_ADMIN, isActive: true }, select: { id: true } });
+    if (admins.length) await tx.inAppNotification.createMany({ data: admins.map(({ id }) => ({
+      userId: id, type: 'TRANSFER_EXCEPTION', dedupeKey: `transfer:${transfer.id}:${event.id}`,
+      title: `${title} · ${transfer.transferNumber}`, message, href: `/operations#transfer-${transfer.id}`,
+    })) });
+    return [transfer.notes, `${event.createdAt.toISOString()} · ${title} · ${message}`].filter(Boolean).join('\n');
+  }
+
+  async dispatchTransfer(id: string, dto: DispatchTransferDto, actor: TransferActor, idempotencyKey: string | undefined) {
     this.assertManager(actor, 'transfers.dispatch');
     const dispatchLines = this.uniqueByVariant(dto.lines, 'dispatch line');
     return this.updateTransferInTransaction(id, idempotencyKey, 'POST', `/transfers/${id}/dispatch`, actor, dto, async (tx, transfer) => {
       this.assertLocationAccess(actor, transfer.sourceLocationId);
-      if (![TransferStatus.APPROVED, TransferStatus.PARTIALLY_DISPATCHED, TransferStatus.PARTIALLY_RECEIVED].includes(transfer.status)) {
+      if (![TransferStatus.APPROVED, TransferStatus.PARTIALLY_DISPATCHED].includes(transfer.status)) {
         throw new ConflictException('This transfer is not ready for dispatch');
       }
       const locations = await this.lockLocations(tx, [transfer.sourceLocationId, transfer.destLocationId]);
@@ -604,7 +624,7 @@ export class TransfersService {
         const line = transferLines.get(variantId)!;
         const approved = line.approvedQtyBase ?? 0;
         const alreadyDispatched = line.dispatchedQtyBase ?? 0;
-        const quantity = this.convertLine(request, line.unitsPerCarton, line.cartonRequired);
+        const quantity = this.convertLine(request, line.unitsPerCarton, false);
         if (quantity > approved - alreadyDispatched) {
           throw new BadRequestException(`Dispatch exceeds the approved remaining quantity for variant ${variantId}`);
         }
@@ -644,10 +664,30 @@ export class TransfersService {
         await tx.transferLine.update({ where: { id: line.id }, data: { dispatchedQtyBase: alreadyDispatched + quantity } });
       }
       const updatedLines = await tx.transferLine.findMany({ where: { transferId: id } });
-      const status = this.calculateStatus(transfer.status, updatedLines);
+      const requested = new Map<string, number>();
+      for (const line of transfer.replenishmentRequest?.lines ?? []) requested.set(line.variantId, line.systemSuggestedQtyBase);
+      const shortages: string[] = [];
+      for (const line of updatedLines) {
+        const original = transferLines.get(line.variantId)!;
+        const wanted = Math.max(line.requestedQtyBase, requested.get(line.variantId) ?? 0);
+        requested.delete(line.variantId);
+        const sent = line.dispatchedQtyBase ?? 0;
+        if (sent >= wanted) continue;
+        const label = (qty: number) => formatMixedUnitQuantity(qty, line.baseUnitSnapshot || 'unit', line.unitsPerCarton);
+        shortages.push(`${original.variant.sku}: ${label(wanted)} requested, ${label(sent)} sent`);
+      }
+      for (const line of transfer.replenishmentRequest?.lines ?? []) {
+        if (requested.get(line.variantId)) shortages.push(`${line.variant.sku}: ${formatMixedUnitQuantity(line.systemSuggestedQtyBase, line.baseUnitSnapshot || 'unit', line.unitsPerCarton)} requested, 0 sent`);
+      }
+      let notes = transfer.notes;
+      if (shortages.length) {
+        const reason = dto.reason?.trim();
+        if (!reason) throw new BadRequestException('Give a reason for sending less than requested. This is the final shipment.');
+        notes = await this.logException(tx, transfer, actor, 'Short shipment', shortages, reason);
+      }
       return tx.transfer.update({
         where: { id },
-        data: { status, dispatchedByUserId: actor.userId, dispatchedAt: new Date() },
+        data: { status: TransferStatus.DISPATCHED, notes, dispatchedByUserId: actor.userId, dispatchedAt: new Date() },
         include: transferInclude,
       });
     });
@@ -671,6 +711,8 @@ export class TransfersService {
       if ([...receipts.keys()].some((variantId) => !transferLines.has(variantId))) {
         throw new BadRequestException('Receipt contains a variant that is not on this transfer');
       }
+      const corrections: Array<{ variantId: string; quantity: number; note: string }> = [];
+      const changes: string[] = [];
       const recordedAt = new Date();
       const receiptMovement = { type: MovementType.TRANSFER_RECEIPT, receipt: { id: randomUUID(), recordedAt } };
       for (const [variantId, receipt] of receipts) {
@@ -685,11 +727,19 @@ export class TransfersService {
         if (outstanding <= 0 && receipt.receivedQtyBase === 0 && !receipt.finalizeLine) {
           throw new BadRequestException(`There is no outstanding dispatch to reconcile for variant ${variantId}`);
         }
+        const swapped = receipt.replacementQtyBase ?? 0;
+        if (Boolean(receipt.replacementVariantId) !== (swapped > 0)) throw new BadRequestException('Choose the actual product and quantity');
+        if (receipt.replacementVariantId) {
+          if (receipt.replacementVariantId === variantId || swapped + receipt.receivedQtyBase !== outstanding || !receipt.discrepancyNotes?.trim()) {
+            throw new BadRequestException('Choose a different product, reconcile all sent units and provide a reason');
+          }
+          corrections.push({ variantId: receipt.replacementVariantId, quantity: swapped, note: receipt.discrepancyNotes.trim() });
+        }
         const excess = Math.max(0, receipt.receivedQtyBase - outstanding);
         const receivedWithinDispatch = receipt.receivedQtyBase - excess;
         const damaged = receipt.damagedQtyBase ?? 0;
         const discrepancyNote = receipt.discrepancyNotes?.trim();
-        if (receipt.receivedQtyBase === 0 && !receipt.finalizeLine && (receipt.shortQtyBase ?? 0) === 0) {
+        if (!swapped && receipt.receivedQtyBase === 0 && !receipt.finalizeLine && (receipt.shortQtyBase ?? 0) === 0) {
           throw new BadRequestException('Receipt line must record received units or finalize a confirmed shortage');
         }
         if (damaged > receivedWithinDispatch) {
@@ -700,10 +750,25 @@ export class TransfersService {
         }
         const short = receipt.shortQtyBase ?? 0;
         if (!receipt.finalizeLine && short > 0) throw new BadRequestException('A shortage can only be recorded when finalizing the line');
-        if (receivedWithinDispatch + short > outstanding || (receipt.finalizeLine && receivedWithinDispatch + short !== outstanding)) {
+        if (receivedWithinDispatch + short + swapped > outstanding || (receipt.finalizeLine && receivedWithinDispatch + short + swapped !== outstanding)) {
           throw new BadRequestException('Received and short quantities must exactly reconcile the dispatched balance when finalizing a line');
         }
 
+        if (swapped) {
+          const replacement = await tx.variant.findUniqueOrThrow({ where: { id: receipt.replacementVariantId! },
+            select: { sku: true, product: { select: { name: true, baseUnit: true, unitsPerCarton: true } } } });
+          const move = (locationId: string, productId: string, stockState: StockState, quantityBaseUnits: number) =>
+            this.inventory.recordMovement(tx, { locationId, variantId: productId, actorId: actor.userId,
+              ...receiptMovement, stockState, quantityBaseUnits, referenceType: 'transfer_correction', referenceId: id, notes: discrepancyNote });
+          await move(transfer.sourceLocationId, variantId, StockState.IN_TRANSIT, -swapped);
+          await move(transfer.sourceLocationId, variantId, StockState.AVAILABLE, swapped);
+          const balance = await move(transfer.sourceLocationId, receipt.replacementVariantId!, StockState.AVAILABLE, -swapped);
+          await move(transfer.destLocationId, receipt.replacementVariantId!, StockState.AVAILABLE, swapped);
+          const actual = formatMixedUnitQuantity(swapped, replacement.product.baseUnit, replacement.product.unitsPerCarton);
+          const originalQty = (qty: number) => formatMixedUnitQuantity(qty, line.baseUnitSnapshot || line.variant.product.baseUnit, line.unitsPerCarton);
+          changes.push(`${line.variant.product.name} (${line.variant.sku}): ${originalQty(outstanding)} sent on record, ${originalQty(receipt.receivedQtyBase)} received, ${actual} of ${replacement.product.name} (${replacement.sku}) instead`
+            + (balance.negativeAvailable ? ` · Check negative stock at sender: ${replacement.sku} ${balance.formattedBalance}` : ''));
+        }
         if (receivedWithinDispatch > 0) {
           await this.inventory.recordMovement(tx, {
             locationId: transfer.sourceLocationId,
@@ -766,6 +831,7 @@ export class TransfersService {
         await tx.transferLine.update({
           where: { id: line.id },
           data: {
+            ...(swapped ? { dispatchedQtyBase: dispatched - swapped } : {}),
             receivedQtyBase: receivedBefore + receivedWithinDispatch,
             damagedQtyBase: line.damagedQtyBase + damaged,
             shortQtyBase: shortBefore + short,
@@ -776,11 +842,29 @@ export class TransfersService {
           },
         });
       }
+      // Apply substitutions after all original lines so an existing B line cannot overwrite the correction.
+      for (const correction of corrections) {
+        const { variantId, quantity } = correction;
+        const existing = await tx.transferLine.findFirst({ where: { transferId: id, variantId } });
+        if (existing) {
+          await tx.transferLine.update({ where: { id: existing.id }, data: {
+            dispatchedQtyBase: (existing.dispatchedQtyBase ?? 0) + quantity,
+            receivedQtyBase: (existing.receivedQtyBase ?? 0) + quantity,
+          } });
+        } else {
+          const { product } = await tx.variant.findUniqueOrThrow({ where: { id: variantId }, select: { product: true } });
+          await tx.transferLine.create({ data: { transferId: id, variantId, requestedQtyBase: 0, approvedQtyBase: 0,
+            dispatchedQtyBase: quantity, receivedQtyBase: quantity, unitsPerCarton: product.unitsPerCarton,
+            baseUnitSnapshot: product.baseUnit, discrepancyNotes: correction.note } });
+        }
+      }
+      const notes = changes.length ? await this.logException(tx, transfer, actor, 'Wrong product received', changes,
+        [...new Set(corrections.map(c => c.note))].join('; ')) : transfer.notes;
       const updatedLines = await tx.transferLine.findMany({ where: { transferId: id } });
       const status = this.calculateStatus(transfer.status, updatedLines);
       return tx.transfer.update({
         where: { id },
-        data: { status, receivedByUserId: actor.userId, receivedAt: recordedAt },
+        data: { status, notes, receivedByUserId: actor.userId, receivedAt: recordedAt },
         include: transferInclude,
       });
     });
@@ -1017,8 +1101,7 @@ export class TransfersService {
   private calculateStatus(currentStatus: TransferStatus, lines: Array<{ approvedQtyBase: number | null; dispatchedQtyBase: number | null; receivedQtyBase: number | null; shortQtyBase: number }>): TransferStatus {
     const hasDispatched = lines.some((line) => (line.dispatchedQtyBase ?? 0) > 0);
     if (!hasDispatched) return TransferStatus.APPROVED;
-    const allApprovedDispatched = lines.every((line) => (line.dispatchedQtyBase ?? 0) >= (line.approvedQtyBase ?? 0));
-    if (!allApprovedDispatched) return TransferStatus.PARTIALLY_DISPATCHED;
+
     const anyReceived = lines.some((line) => (line.receivedQtyBase ?? 0) > 0 || line.shortQtyBase > 0);
     if (!anyReceived) return TransferStatus.DISPATCHED;
     const allReconciled = lines.every((line) =>
@@ -1096,6 +1179,8 @@ export class TransfersService {
 }
 
 const transferInclude = {
+  replenishmentRequest: { select: { lines: { select: { variantId: true, systemSuggestedQtyBase: true,
+    baseUnitSnapshot: true, unitsPerCarton: true, variant: { select: { sku: true } } } } } },
   requestedBy: { select: { email: true, employee: { select: { firstName: true, lastName: true } } } },
   sourceLocation: { select: { id: true, name: true, type: true, parentId: true, isAuditLocked: true } },
   destLocation: { select: { id: true, name: true, type: true, parentId: true, isAuditLocked: true, company: { select: { timezone: true } } } },

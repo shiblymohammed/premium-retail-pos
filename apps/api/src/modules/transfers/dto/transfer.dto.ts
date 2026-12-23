@@ -76,6 +76,12 @@ export class ApproveTransferDto {
 }
 
 export class TransferReceiptLineDto {
+  @IsOptional() @IsUUID()
+  replacementVariantId?: string;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647)
+  replacementQtyBase?: number;
+
   @IsUUID()
   variantId: string;
 
@@ -129,6 +135,9 @@ export class ReceiveTransferDto {
 }
 
 export class DispatchTransferDto {
+  @IsOptional() @IsString() @MaxLength(1000)
+  reason?: string;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })

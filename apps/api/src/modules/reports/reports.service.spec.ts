@@ -56,7 +56,7 @@ describe('ReportsService movement quantities', () => {
       userId: 'admin-1', email: 'admin@example.test', role: Role.SUPER_ADMIN, locationIds: [],
     });
 
-    expect(rows.map((row) => row.formattedQuantity)).toEqual(['-10 packets = -1 carton', '-1 packet', '8 packets']);
+    expect(rows.map((row) => row.formattedQuantity)).toEqual(['-1 carton · -10 packets', '≈-0.167 cartons · -1 packet', '≈1.333 cartons · 8 packets']);
     expect(rows[0].documentNumber).toBe('INV-1');
   });
 });

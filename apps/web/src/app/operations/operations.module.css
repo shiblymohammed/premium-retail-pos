@@ -476,3 +476,16 @@ button.summaryCard { cursor: pointer; }
 .row .status, .row .rowTitle small { white-space: normal; overflow-wrap: anywhere; }
 .status i { flex-shrink: 0; }
 .row .items { min-width: 0; overflow-wrap: anywhere; }
+.receiptLine select, .packingLine input {
+  width: 100%;
+  min-width: 0;
+  color: var(--retail-ink);
+  background: var(--retail-card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+}
+.receiptLine label { min-width: 0; }
+.note { white-space: pre-line; overflow-wrap: anywhere; }
+
+.progressLine dd, .packingLine dd, .qtyTotal b { overflow-wrap: anywhere; white-space: normal; }

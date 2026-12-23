@@ -96,6 +96,70 @@ describe('API runtime (e2e)', () => {
     }
   }, 30000);
 
+  (isolated ? it : it.skip)('closes short shipments and reconciles mixed deliveries exactly once', async () => {
+    const db = new PrismaClient();
+    const server = request(app.getHttpServer());
+    const password = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 4);
+    try {
+      const company = await db.company.create({ data: { name:randomUUID(), invoicePrefix:randomUUID().slice(0,6) } });
+      const store = await db.location.create({ data: { companyId:company.id, name:randomUUID(), type:'RETAIL_STORE' } });
+      const account = async (role:Role, locationId = store.id) => {
+        const email = randomUUID()+'@example.test';
+        const user = await db.user.create({data:{email,passwordHash,role}});
+        if (role !== Role.SUPER_ADMIN) await db.userLocationScope.create({data:{userId:user.id,locationId}});
+        const login = await server.post('/api/v1/auth/login').send({ email,password }).expect(200);
+        return {id:user.id, auth:'Bearer '+login.body.data.accessToken};
+      };
+
+      const main = await db.location.create({data:{companyId:company.id, name:randomUUID(), type:'MAIN_WAREHOUSE'}});
+      const admin = await account(Role.SUPER_ADMIN);
+      const sender = await account(Role.CENTRAL_MANAGER, main.id);
+      const receiver = await account(Role.STORE_MANAGER);
+      const product = async (count: number) => {
+        const variant = await db.variant.create({data:{sku:randomUUID(), name:'Default', product:{create:{
+          name:randomUUID(), baseUnit:'packet', unitsPerCarton:10, purchasePrice:1, sellingPrice:2,
+        }}}});
+        await db.inventoryMovement.create({data:{locationId:main.id,variantId:variant.id,actorId:admin.id,type:'OPENING_STOCK',quantityBaseUnits:count}});
+        return variant.id;
+      };
+      const a = await product(30);
+      const b = await product(2);
+      const post = (path:string, auth:string, body:object, key=randomUUID()) =>
+        server.post('/api/v1/transfers'+path).set('Authorization',auth).set('Idempotency-Key',key).send(body);
+      for (const sent of [5,10]) {
+        const created = await post('',sender.auth,{sourceLocationId:main.id,destLocationId:store.id,
+          submitForApproval:true,lines:[{variantId:a,cartons:1}]}).expect(201);
+        const path = '/'+created.body.data.id;
+        await post(path+'/approve',sender.auth,{lines:[{variantId:a,approvedQtyBase:10}]}).expect(201);
+        const lines = [{variantId:a,looseBaseUnits:sent}];
+        if (sent === 5) await post(path+'/dispatch',sender.auth,{lines}).expect(400);
+        const dispatch = await post(path+'/dispatch',sender.auth,{lines,reason:'Limited stock'}).expect(201);
+        expect(dispatch.body.data.status).toBe('DISPATCHED');
+        if (sent === 5) expect(dispatch.body.data.notes).toContain('0.5 cartons · 5 packets sent');
+        await post(path+'/dispatch',sender.auth,{lines}).expect(409);
+        const receipt = {lines:[{variantId:a,expectedOutstandingQtyBase:sent,receivedQtyBase:sent === 5 ? 5 : 7,
+          ...(sent === 10 && {replacementVariantId:b,replacementQtyBase:3,discrepancyNotes:'Mixed box'})}]};
+        const key = randomUUID();
+        for (let attempt=0; attempt<2; attempt++) {
+          const received = await post(path+'/receive',receiver.auth,receipt,key).expect(201);
+          expect(received.body.data.status).toBe('RECEIVED');
+        }
+      }
+      const balance = async (locationId:string,variantId:string,stockState:'IN_TRANSIT'|'AVAILABLE'='AVAILABLE') =>
+        (await db.inventoryMovement.aggregate({where:{locationId,variantId,stockState},_sum:{quantityBaseUnits:true}}))._sum.quantityBaseUnits;
+      expect(await balance(main.id,a)).toBe(18);
+      expect(await balance(main.id,a,'IN_TRANSIT')).toBe(0);
+      expect(await balance(main.id,b)).toBe(-1);
+      expect(await balance(store.id,a)).toBe(12);
+      expect(await balance(store.id,b)).toBe(3);
+      const alerts = await server.get('/api/v1/reports/notifications').set('Authorization',admin.auth).expect(200);
+      const issues = alerts.body.data.items.filter((item:any)=>item.type==='TRANSFER_EXCEPTION');
+      expect(issues).toHaveLength(2);
+      expect(issues.some((item:any)=>item.message.includes('negative stock') && item.message.includes('Mixed box'))).toBe(true);
+    } finally { await db.$disconnect(); }
+  }, 30000);
+
   (isolated ? it : it.skip)('schedules duty, closes blind and delivers outlet-specific alerts', async () => {
     const db = new PrismaClient();
     const server = request(app.getHttpServer());
