@@ -21,11 +21,21 @@ describe('AttendanceService basic daily punches', () => {
     };
     const prisma = {
       employee: { findUnique: jest.fn().mockResolvedValue(employee) },
+      dutyDay: { findMany: jest.fn().mockResolvedValue([]) },
       attendance: tx.attendance,
       $transaction: jest.fn((work: (client: typeof tx) => unknown) => work(tx)),
     };
     return { service: new AttendanceService(prisma as any), prisma, tx };
   }
+
+  it('flags only completed duty dates without a punch in local time', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-15T19:00:00Z'));
+    const { service, prisma } = setup();
+    prisma.dutyDay.findMany.mockResolvedValue([15,16].map(day => ({workDate: new Date('2026-11-'+day)})));
+    const { days } = await service.getMyHistory(actor);
+    expect(days.slice(-3).map(d => [d.scheduled, d.status])).toEqual([[false,'off'],[true,'absent'],[true,'off']]);
+    expect(prisma.dutyDay.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({locationId:employee.locationId, employeeId:employee.id})}));
+  });
 
   it('starts a workday with a server-timestamped IN punch', async () => {
     const { service, tx } = setup();
@@ -130,7 +140,7 @@ describe('AttendanceService basic daily punches', () => {
     const clockInAt = new Date('2026-11-15T04:15:00.000Z');
     const prisma = {
       location: { findUnique: jest.fn().mockResolvedValue({ id: 'location-id', name: 'Store', attendanceStartTime: '09:30', company: { timezone: 'Asia/Kolkata' } }) },
-      employee: { findMany: jest.fn().mockResolvedValue([{
+      employee: { findMany: jest.fn().mockResolvedValue([{ duties: [],
         id: employee.id, employeeCode: employee.employeeCode, firstName: employee.firstName, lastName: employee.lastName,
         attendances: [{ id: 'late-in', punchType: 'IN', punchTimestamp: clockInAt, isLate: true, targetStartTime: '09:30' }],
       }]) },
@@ -197,7 +207,7 @@ describe('AttendanceService basic daily punches', () => {
     const clockOut = new Date('2026-11-15T12:30:00.000Z');
     const prisma = {
       location: { findUnique: jest.fn().mockResolvedValue({ id: 'location-id', name: 'Store', company: { timezone: 'Asia/Kolkata' } }) },
-      employee: { findMany: jest.fn().mockResolvedValue([{
+      employee: { findMany: jest.fn().mockResolvedValue([{ duties: [],
         id: employee.id, employeeCode: employee.employeeCode, firstName: employee.firstName, lastName: employee.lastName,
         attendances: [
           { id: 'in', punchType: 'IN', punchTimestamp: clockIn, isLate: true, targetStartTime: '09:00' },

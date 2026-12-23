@@ -48,6 +48,7 @@ async function attendanceRequest<T>(route: string, signal?: AbortSignal, body?: 
 }
 
 type ReportEntry = {
+  scheduled: boolean; missed: boolean;
   date: string; clockInAt: string | null; clockOutAt: string | null;
   targetStartTime: string | null; isLate: boolean; workMinutes: number; breakMinutes?: number; overtimeMinutes?: number; earlyMinutes?: number;
 };
@@ -62,6 +63,7 @@ type Location = { id: string; name: string; type: string };
 
 type AttendanceRow = {
   employee: { id: string; name: string; employeeCode: string };
+  scheduled: boolean;
   status: 'NOT_STARTED' | 'WORKING' | 'COMPLETED';
   workMinutes?: number;
   breakMinutes?: number;
@@ -94,6 +96,7 @@ type PunchEdit = { id: string; type: 'IN' | 'OUT'; value: string; employeeName: 
 type DayStatus = 'ontime' | 'late' | 'absent' | 'off' | 'pending' | 'future';
 type DayRecord = {
   date: string; // YYYY-MM-DD
+  scheduled?: boolean;
   status: DayStatus;
   inMin: number | null; // minutes after local midnight
   outMin: number | null;
@@ -141,13 +144,13 @@ const initials = (name: string) => name.split(' ').map((w) => w[0]).join('').sli
 
 /** Today's record from a live attendance row. */
 function recordFromLive(row: AttendanceRow | undefined, today: string, targetMin: number | null, timezone: string): DayRecord {
-  if (!row || !row.clockInAt) return { date: today, status: 'pending', inMin: null, outMin: null, workMin: 0, lateBy: 0 };
+  if (!row || !row.clockInAt) return { date: today, scheduled: row?.scheduled, status: row?.scheduled ? 'pending' : 'off', inMin: null, outMin: null, workMin: 0, lateBy: 0 };
   const inMin = minutesOf(row.clockInAt, timezone);
   const outMin = minutesOf(row.clockOutAt, timezone);
   const endMs = row.clockOutAt ? new Date(row.clockOutAt).getTime() : Date.now();
   const workMin = Math.max(0, Math.round((endMs - new Date(row.clockInAt).getTime()) / 60000));
   const lateBy = row.isLate && inMin !== null && targetMin !== null ? Math.max(1, inMin - targetMin) : 0;
-  return { date: today, status: row.isLate ? 'late' : 'ontime', inMin, outMin, workMin: row.workMinutes ?? workMin, breakMin: row.breakMinutes, earlyMin: row.earlyMinutes, overtimeMin: row.overtimeMinutes, lateBy, corrected: !!(row.clockInCorrectionReason || row.clockOutCorrectionReason) };
+  return { date: today, scheduled: row.scheduled, status: row.isLate ? 'late' : 'ontime', inMin, outMin, workMin: row.workMinutes ?? workMin, breakMin: row.breakMinutes, earlyMin: row.earlyMinutes, overtimeMin: row.overtimeMinutes, lateBy, corrected: !!(row.clockInCorrectionReason || row.clockOutCorrectionReason) };
 }
 
 const ICON_COMPONENTS: Partial<Record<string, LucideIcon>> = {
@@ -182,7 +185,7 @@ type Filter = 'all' | 'ontime' | 'late' | 'missing';
 type ReportPeriod = 'daily' | 'weekly' | 'monthly';
 
 const STATUS_LABEL: Record<DayStatus, string> = {
-  ontime: 'On time', late: 'Late', absent: 'Absent', off: 'Day off', pending: 'Not clocked in', future: '',
+  ontime: 'On time', late: 'Late', absent: 'Missed duty', off: 'Not rostered', pending: 'Not clocked in', future: '',
 };
 
 export default function AttendanceManagerPage() {
@@ -341,7 +344,7 @@ export default function AttendanceManagerPage() {
       const inMin = minutesOf(entry.clockInAt, day.timezone);
       const target = hhmmToMin(entry.targetStartTime);
       return {
-        date: entry.date, status: !entry.clockInAt ? 'pending' : entry.isLate ? 'late' : 'ontime',
+        date: entry.date, scheduled: entry.scheduled, status: entry.missed ? 'absent' : !entry.clockInAt ? 'pending' : entry.isLate ? 'late' : 'ontime',
         inMin, outMin: minutesOf(entry.clockOutAt, day.timezone), workMin: entry.workMinutes, breakMin: entry.breakMinutes, earlyMin: entry.earlyMinutes, overtimeMin: entry.overtimeMinutes,
         lateBy: entry.isLate && target !== null && inMin !== null ? Math.max(1, inMin - target) : 0,
       };
@@ -353,7 +356,7 @@ export default function AttendanceManagerPage() {
   // ---------- Register for the selected date ----------
   const isToday = selectedDate === today;
   const register = staff.map((emp) => {
-    const rec = histories[emp.id].find((r) => r.date === selectedDate) ?? { date: selectedDate, status: 'future' as DayStatus, inMin: null, outMin: null, workMin: 0, lateBy: 0 };
+    const rec = histories[emp.id].find((r) => r.date === selectedDate) ?? { date: selectedDate, scheduled: false, status: 'off' as DayStatus, inMin: null, outMin: null, workMin: 0, lateBy: 0 };
     const live = isToday ? day.employees.find((r) => r.employee.id === emp.id) ?? null : null;
     return { emp, rec, live };
   });
@@ -386,6 +389,8 @@ export default function AttendanceManagerPage() {
   }, [reportPeriod, reportDate]);
   const reportRows = (report?.employees ?? []).map((row) => ({
     emp: { ...row.employee, role: 'Employee', locationId },
+    scheduledDays: row.entries.filter(entry => entry.scheduled).length,
+    missedDays: row.entries.filter(entry => entry.missed).length,
     presentDays: row.presentDays, lateDays: row.lateDays, workMinutes: row.workMinutes, earlyDays: row.earlyDays ?? 0, breakMinutes: row.breakMinutes ?? 0, overtimeMinutes: row.overtimeMinutes ?? 0,
     punctual: row.presentDays ? Math.round((row.presentDays - row.lateDays) / row.presentDays * 100) : null,
   }));
@@ -436,8 +441,8 @@ export default function AttendanceManagerPage() {
 
   function exportReport() {
     if (!report || !location) return;
-    const header = ['Employee', 'Code', 'Location', 'Days present', 'Late days', 'On-time %', 'Hours worked', 'Early checkouts', 'Break minutes', 'Overtime minutes'];
-    const rows = reportRows.map((r) => [r.emp.name, r.emp.employeeCode, location.name, r.presentDays, r.lateDays, r.punctual ?? '', (r.workMinutes / 60).toFixed(1), r.earlyDays, r.breakMinutes, r.overtimeMinutes]);
+    const header = ['Employee', 'Code', 'Location', 'Scheduled days', 'Missed shifts', 'Days present', 'Late days', 'On-time %', 'Hours worked', 'Early checkouts', 'Break minutes', 'Overtime minutes'];
+    const rows = reportRows.map((r) => [r.emp.name, r.emp.employeeCode, location.name, r.scheduledDays, r.missedDays, r.presentDays, r.lateDays, r.punctual ?? '', (r.workMinutes / 60).toFixed(1), r.earlyDays, r.breakMinutes, r.overtimeMinutes]);
     const csv = [header, ...rows].map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
@@ -451,8 +456,8 @@ export default function AttendanceManagerPage() {
   const statusPill = (rec: DayRecord, live: AttendanceRow | null) => {
     if (rec.status === 'late') return <span className={`${styles.pill} ${styles.pillLate}`}><i />Late · {rec.lateBy}m</span>;
     if (rec.status === 'ontime') return <span className={`${styles.pill} ${styles.pillOk}`}><i />On time</span>;
-    if (rec.status === 'absent') return <span className={`${styles.pill} ${styles.pillAbsent}`}><i />Absent</span>;
-    if (rec.status === 'off') return <span className={`${styles.pill} ${styles.pillOff}`}><i />Day off</span>;
+    if (rec.status === 'absent') return <span className={`${styles.pill} ${styles.pillAbsent}`}><i />Missed duty</span>;
+    if (rec.status === 'off') return <span className={`${styles.pill} ${styles.pillOff}`}><i />Not rostered</span>;
     if (rec.status === 'pending') return <span className={`${styles.pill} ${styles.pillPending}`}><i />{live ? 'Not clocked in' : 'No record'}</span>;
     return <span className={`${styles.pill} ${styles.pillOff}`}><i />—</span>;
   };
@@ -535,7 +540,7 @@ export default function AttendanceManagerPage() {
           <div className={styles.split}><span>{late.length ? <>avg <b>{avgLate} min</b> after {fmtMin(targetMin)}</> : 'No late arrivals recorded'}</span></div>
         </article>
         <article className={`${styles.summaryCard} ${styles.cardRed}`}>
-          <div className={styles.summaryTop}><span>{isToday ? 'Not clocked in' : 'No recorded punch'}</span><i><Icon name="userX" size={16} /></i></div>
+          <div className={styles.summaryTop}><span>{isToday ? 'Scheduled · not in' : 'Missed shifts'}</span><i><Icon name="userX" size={16} /></i></div>
           <strong className={styles.summaryValue}>{missing.length}</strong>
           <div className={styles.split}><span>{missing.length ? missing.map((m) => m.emp.name.split(' ')[0]).join(', ') : 'No missing punches'}</span></div>
         </article>
@@ -569,7 +574,7 @@ export default function AttendanceManagerPage() {
               ['all', 'Everyone', register.length],
               ['ontime', 'On time', onTime.length],
               ['late', 'Late', late.length],
-              ['missing', isToday ? 'Not in' : 'Absent', missing.length],
+              ['missing', isToday ? 'Not in' : 'Missed duty', missing.length],
             ] as Array<[Filter, string, number]>).map(([key, label, n]) => (
               <button key={key} type="button" role="tab" aria-selected={filter === key} className={filter === key ? styles.tabOn : ''} onClick={() => setFilter(key)}>{label}<span>{n}</span></button>
             ))}
@@ -591,7 +596,7 @@ export default function AttendanceManagerPage() {
               <li key={emp.id} className={styles.row}>
                 <button type="button" className={styles.person} onClick={() => setViewing(emp)}>
                   <span className={`${styles.avatar} ${styles[`av${Number(emp.id.slice(4)) % 5}`]}`}>{initials(emp.name)}</span>
-                  <span><strong>{emp.name}</strong><small>{emp.employeeCode} · {emp.role}</small></span>
+                  <span><strong>{emp.name}</strong><small>{emp.employeeCode} · {rec.scheduled ? 'Scheduled' : 'Not rostered'}</small></span>
                 </button>
 
                 <span className={styles.times}>
@@ -634,8 +639,8 @@ export default function AttendanceManagerPage() {
         <footer className={styles.legend}>
           <span><i className={styles.cell_ontime} /> On time</span>
           <span><i className={styles.cell_late} /> Late</span>
-          <span><i className={styles.cell_absent} /> Absent</span>
-          <span><i className={styles.cell_off} /> Day off</span>
+          <span><i className={styles.cell_absent} /> Missed duty</span>
+          <span><i className={styles.cell_off} /> Not rostered</span>
           <span className={styles.legendNote}>Shift {fmtMin(targetMin)} – {fmtMin(hhmmToMin(day.targetEndTime ?? null))}</span>
         </footer>
       </section>
@@ -659,7 +664,7 @@ export default function AttendanceManagerPage() {
             <div key={r.emp.id} className={styles.reportRow}>
               <button type="button" className={styles.person} onClick={() => setViewing(r.emp)}>
                 <span className={`${styles.avatar} ${styles.avatarSm} ${styles[`av${Number(r.emp.id.slice(4)) % 5}`]}`}>{initials(r.emp.name)}</span>
-                <span><strong>{r.emp.name}</strong><small>{r.emp.role}</small></span>
+                <span><strong>{r.emp.name}</strong><small>{r.scheduledDays} scheduled · {r.missedDays} missed</small></span>
               </button>
               <span>{r.punctual === null ? '—' : `${r.punctual}%`}</span>
               <span className={styles.num}>{r.presentDays}</span>
@@ -797,7 +802,7 @@ function EmployeeView({ emp, history, today, targetMin, live, location, onClose,
             </div>
             <div><small>On time</small><b className={styles.okText}>{onTimeRate}%</b></div>
             <div><small>Late days</small><b className={lateDays ? styles.lateText : ''}>{lateDays}</b></div>
-            <div><small>Absent days</small><b className={absentDays ? styles.absentText : ''}>{absentDays}</b></div>
+            <div><small>Missed duties</small><b className={absentDays ? styles.absentText : ''}>{absentDays}</b></div>
             <div><small>Avg clock-in</small><b>{fmtMin(avgIn)}</b></div>
             <div><small>Avg day</small><b>{fmtDur(avgWork)}</b></div>
             <div><small>On-time streak</small><b>{streak} day{streak === 1 ? '' : 's'}</b></div>
@@ -828,8 +833,8 @@ function EmployeeView({ emp, history, today, targetMin, live, location, onClose,
             <div className={styles.gridLegend}>
               <span>On time</span><i className={`${styles.cell} ${styles.cell_ontime} ${styles.g1}`} /><i className={`${styles.cell} ${styles.cell_ontime} ${styles.g2}`} /><i className={`${styles.cell} ${styles.cell_ontime} ${styles.g3}`} />
               <span>Late</span><i className={`${styles.cell} ${styles.cell_late}`} />
-              <span>Absent</span><i className={`${styles.cell} ${styles.cell_absent}`} />
-              <span>Day off</span><i className={`${styles.cell} ${styles.cell_off}`} />
+              <span>Missed duty</span><i className={`${styles.cell} ${styles.cell_absent}`} />
+              <span>Not rostered</span><i className={`${styles.cell} ${styles.cell_off}`} />
             </div>
             <p className={styles.gridNote}>Darker green means a longer working day. Late is measured against the shift start ({fmtMin(targetMin)}).</p>
           </div>

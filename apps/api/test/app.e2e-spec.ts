@@ -116,7 +116,7 @@ describe('API runtime (e2e)', () => {
       const manager = await account(Role.STORE_MANAGER);
       const cashier = await account(Role.CASHIER);
       const employee = await db.employee.create({data:{userId:cashier.id, locationId, firstName:'Test',lastName:'Employee',
-        employeeCode:randomUUID(),hireDate:new Date()}});
+        employeeCode:randomUUID(),hireDate:new Date('2020-01-01')}});
       const limit = '/api/v1/users/'+cashier.id+'/discount-limit';
       const changeLimit = (body:object) => server.patch(limit).set('Authorization',admin.auth).send({...body, reason:'Test limit'});
       await changeLimit({discountLimitAmount: 125.50}).expect(200);
@@ -128,23 +128,53 @@ describe('API runtime (e2e)', () => {
       await changeLimit({discountLimitAmount: 0}).expect(200);
       expect((await readLimit()).discountLimitAmount).toBe('0');
       const roster = async () => (await server.get('/api/v1/pos/roster').set('Authorization',cashier.auth).expect(200)).body.data;
-      const date = (await roster()).dates[2];
+      const today = (await roster()).today;
+      const date = new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
       const assignment = {employeeId:employee.id,locationId,date,assigned:true};
       await server.post('/api/v1/pos/roster').set('Authorization',cashier.auth).send(assignment).expect(403);
       await server.post('/api/v1/pos/roster').set('Authorization',manager.auth).send(assignment).expect(201);
-      expect((await roster()).people[0].days).toEqual([date]);
+      const history = await server.get('/api/v1/attendance/me/history').set('Authorization',cashier.auth).expect(200);
+      expect(history.body.data.days.at(-2)).toMatchObject({date,scheduled:true,status:'absent'});
+      const report = await server.get('/api/v1/attendance/locations/'+locationId+'/reports').query({date,period:'daily'}).set('Authorization',manager.auth).expect(200);
+      expect(report.body.data.employees[0].entries[0]).toMatchObject({date,scheduled:true,missed:true});
+      const profile = await server.get('/api/v1/staff-records/'+employee.id).query({month:date.slice(0,7)}).set('Authorization',admin.auth).expect(200);
+      expect(profile.body.data.roster).toMatchObject({dates:[date],missed:[date],completed:[date]});
+      const payroll = await server.post('/api/v1/staff-records/'+employee.id+'/payroll').set('Authorization',admin.auth)
+        .send({period:date.slice(0,7),base:'100',allowances:'0',deductions:'0',bonus:'0',absentDayDeduction:'5'}).expect(201);
+      expect(payroll.body.data.attendanceBasis.absences).toEqual([date]);
+      expect(payroll.body.data.net).toBe('95');
+      const main = await db.location.create({data:{companyId:company.id,name:randomUUID(),type:'MAIN_WAREHOUSE'}});
+      const sub = await db.location.create({data:{companyId:company.id,name:randomUUID(),type:'SUB_WAREHOUSE',parentId:main.id}});
+      await db.location.update({where:{id:locationId},data:{parentId:sub.id}});
+      const variant = await db.variant.create({data:{sku:randomUUID(), name:'Test', product:{create:{name:randomUUID(),baseUnit:'piece',purchasePrice:1,sellingPrice:12.50}}}});
+      for (const [sourceLocationId,destLocationId] of [[store.id,sub.id],[store.id,main.id],[sub.id,main.id]]) {
+        const transfer = await server.post('/api/v1/transfers').set('Authorization',sourceLocationId === store.id ? manager.auth : admin.auth)
+          .set('Idempotency-Key',randomUUID()).send({sourceLocationId,destLocationId,submitForApproval:true,lines:[{variantId:variant.id,looseBaseUnits:1}]}).expect(201);
+        expect(transfer.body.data).toMatchObject({sourceLocationId,destLocationId,status:'PENDING_APPROVAL'});
+      }
+      await db.inventoryMovement.create({data:{locationId,variantId:variant.id,actorId:admin.id,type:'OPENING_STOCK',quantityBaseUnits:10}});
       expect(store.notifyDrawerManager).toBe(true);
       for (const notifyDrawerManager of [true,false]) {
         await server.post('/api/v1/pos/drawer-settings').set('Authorization',admin.auth)
           .send({locationId,notifyDrawerManager,drawerDenominations:[500,1000,2000]}).expect(201);
         const drawer = server.post('/api/v1/pos/cash-drawer/open').set('Authorization',cashier.auth);
-        const id = (await drawer.send({openingCash:100}).expect(201)).body.data.id;
-        const close = { id, openingCashPlaced:false, countedCard:1, counts:[
-          {denomination:500,count:0},{denomination:1000,count:6},{denomination:2000,count:2},
+        const id = (await drawer.send({openingCash:500}).expect(201)).body.data.id;
+        for (const systemAmount of [12.34,18.66]) {
+          await server.post('/api/v1/sales').set('Authorization',cashier.auth).set('Idempotency-Key',randomUUID())
+            .send({locationId,cashDrawerId:id,paymentMethod:'CASH',paymentAmount:12.50,cashTenderedAmount:15,systemAmount,
+              lines:[{variantId:variant.id,quantity:1,enteredUnit:'BASE_UNIT'}]}).expect(201);
+        }
+        const current = await server.get('/api/v1/pos/cash-drawer').set('Authorization',cashier.auth).expect(200);
+        expect(current.body.data.drawer.systemAmount).toBe('31');
+        const close = { id, checkoutSystemAmount:31, systemAmount:32, openingCashPlaced:false, countedCard:1, counts:[
+          {denomination:500,count:1},{denomination:1000,count:6},{denomination:2000,count:23},
         ] };
+        await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send({...close,checkoutSystemAmount:30}).expect(409);
         const result = await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send(close).expect(201);
-        expect(result.body.data).toMatchObject({openingCashPlaced:false,countedCash:'100'});
+        expect(result.body.data).toMatchObject({openingCashPlaced:false,countedCash:'525'});
         expect(result.body.data).not.toHaveProperty('expectedCard');
+        const settlements = await server.get('/api/v1/reports/cash-settlements').query({from:today,to:today,locationId}).set('Authorization',admin.auth).expect(200);
+        expect(settlements.body.data.find((row:any)=>row.id===id)).toMatchObject({systemAmount:'32.00',netDeposit:'31.00',expectedCash:'25.00',countedCash:'25.00',cashDifference:'0.00'});
         for (const user of [admin,manager]) {
           const alerts = await server.get('/api/v1/reports/notifications').set('Authorization',user.auth).expect(200);
           expect(alerts.body.data.items.some((row:any) => row.dedupeKey === 'drawer:'+locationId+':'+id))

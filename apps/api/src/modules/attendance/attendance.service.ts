@@ -114,11 +114,21 @@ function currentDayPunches<T extends Shift & { punchType: string }>(punches: T[]
 export class AttendanceService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async dutyDates(employee: EmployeeContext, from: string, through: string) {
+    const duties = await this.prisma.dutyDay.findMany({
+      where: { employeeId: employee.id, locationId: employee.locationId, workDate: { gte: new Date(from), lte: new Date(through) } },
+      select: { workDate: true },
+    });
+    return new Set(duties.map(({ workDate }) => localDateKey(workDate, 'UTC')));
+  }
+
   async getToday(actor: RequestUser) {
     const employee = await this.employeeFor(actor);
     const now = new Date();
     const timezone = employee.location.company.timezone;
     const { previousStart, end } = localDayRange(now, timezone);
+    const localDate = localDateKey(now, timezone);
+    const scheduled = (await this.dutyDates(employee, localDate, localDate)).has(localDate);
     const nearbyPunches = await this.prisma.attendance.findMany({
       where: { employeeId: employee.id, locationId: employee.locationId, punchTimestamp: { gte: previousStart, lt: end } },
       select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields, originalTimestamp: true, correctionReason: true },
@@ -131,7 +141,7 @@ export class AttendanceService {
     return {
       employee: { id: employee.id, name: `${employee.firstName} ${employee.lastName}`, employeeCode: employee.employeeCode },
       location: { id: employee.location.id, name: employee.location.name },
-      localDate: new Intl.DateTimeFormat('en-CA', { timeZone: employee.location.company.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
+      localDate, scheduled,
       timezone: employee.location.company.timezone,
       targetStartTime: employee.location.attendanceStartTime,
       targetEndTime: employee.location.attendanceEndTime ?? null,
@@ -160,6 +170,7 @@ export class AttendanceService {
       select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields, originalTimestamp: true, correctionReason: true },
       orderBy: { punchTimestamp: 'asc' },
     });
+    const duties = await this.dutyDates(employee, startDate, today);
     const byDay = attendanceByShiftDate(punches, employee.location.company.timezone);
     const latest = punches.at(-1);
     const activeDate = latest?.punchType === 'IN' && latest.punchTimestamp >= localDayRange(now, employee.location.company.timezone).previousStart
@@ -171,7 +182,8 @@ export class AttendanceService {
       const { clockIn, clockOut, ...metrics } = attendanceDay(dayPunches, dateKey === activeDate ? now : undefined);
       return {
         date: dateKey,
-        status: !clockIn ? 'off' : clockIn.isLate ? 'late' : 'present',
+        scheduled: duties.has(dateKey),
+        status: !clockIn ? (duties.has(dateKey) && dateKey < today ? 'absent' : 'off') : clockIn.isLate ? 'late' : 'present',
         clockInAt: clockIn?.punchTimestamp ?? null,
         clockOutAt: clockOut?.punchTimestamp ?? null,
         isLate: clockIn?.isLate ?? false,
@@ -275,6 +287,7 @@ export class AttendanceService {
       where: { locationId, isActive: true, user: { isActive: true } },
       select: {
         id: true, employeeCode: true, firstName: true, lastName: true,
+        duties: { where: { locationId, workDate: new Date(localDateKey(now, location.company.timezone)) }, select: { workDate: true } },
         attendances: {
           where: { locationId, punchTimestamp: { gte: previousStart, lt: end } },
           select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields, originalTimestamp: true, correctionReason: true },
@@ -295,6 +308,7 @@ export class AttendanceService {
         const { clockIn, clockOut, ...metrics } = attendanceDay(punches, now);
         return {
           employee: { id: employee.id, name: `${employee.firstName} ${employee.lastName}`, employeeCode: employee.employeeCode },
+          scheduled: employee.duties.length > 0,
           status: clockOut ? 'COMPLETED' : clockIn ? 'WORKING' : 'NOT_STARTED',
           clockInId: clockIn?.id ?? null,
           clockOutId: clockOut?.id ?? null,
@@ -426,6 +440,7 @@ export class AttendanceService {
       where: { locationId, isActive: true, user: { isActive: true } },
       select: {
         id: true, employeeCode: true, firstName: true, lastName: true,
+        duties: { where: { locationId, workDate: { gte: new Date(range.startDate), lte: new Date(range.endDate) } }, select: { workDate: true } },
         attendances: {
           where: { locationId, punchTimestamp: { gte: range.start, lt: throughFollowingDay } },
           select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields },
@@ -434,11 +449,15 @@ export class AttendanceService {
       },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     });
+    const today = localDateKey(new Date(), timezone);
     const employeeReports = employees.map((employee) => {
       const byDate = attendanceByShiftDate(employee.attendances, timezone);
-      const entries = [...byDate.entries()].filter(([date]) => date >= range.startDate && date <= range.endDate).map(([date, punches]) => {
+      const duties = new Set(employee.duties.map(({ workDate }) => localDateKey(workDate, 'UTC')));
+      const dates = new Set([...byDate.keys(), ...duties]);
+      const entries = [...dates].filter(date => date >= range.startDate && date <= range.endDate).sort().map(date => {
+        const punches = byDate.get(date) ?? [];
         const { clockIn, clockOut, ...metrics } = attendanceDay(punches);
-        return { date, clockInAt: clockIn?.punchTimestamp ?? null, clockOutAt: clockOut?.punchTimestamp ?? null, isLate: clockIn?.isLate ?? false, targetStartTime: clockIn?.targetStartTime ?? null, ...metrics };
+        return { date, scheduled: duties.has(date), missed: duties.has(date) && date < today && !clockIn, clockInAt: clockIn?.punchTimestamp ?? null, clockOutAt: clockOut?.punchTimestamp ?? null, isLate: clockIn?.isLate ?? false, targetStartTime: clockIn?.targetStartTime ?? null, ...metrics };
       });
       const presentDays = entries.filter((entry) => entry.clockInAt).length;
       const completedDays = entries.filter((entry) => entry.clockInAt && entry.clockOutAt).length;

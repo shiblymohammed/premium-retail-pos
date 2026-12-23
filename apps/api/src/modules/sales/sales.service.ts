@@ -171,6 +171,7 @@ export class SalesService {
           invoiceId: invoice.id,
           method: paymentMethod,
           amount: netTotal,
+          systemAmount: dto.systemAmount,
           cashTenderedAmount: cashTendered,
           changeGivenAmount: changeGiven,
           transactionReference,

@@ -626,6 +626,7 @@ model ReplenishmentRequestLine {
 // ============================================================
 
 model CashDrawerSession {
+  systemAmount Decimal? @map("system_amount") @db.Decimal(14, 2)
   cashBreakdown Json? @map("cash_breakdown")
   openingCashPlaced Boolean? @map("opening_cash_placed")
   id String @id @default(uuid())
@@ -703,6 +704,7 @@ model SaleLine {
 
 /// One full, manually recorded payment per invoice; split payments are not supported.
 model InvoicePayment {
+  systemAmount Decimal? @map("system_amount") @db.Decimal(12, 2)
   id                   String        @id @default(uuid())
   invoiceId            String        @unique @map("invoice_id")
   method               PaymentMethod

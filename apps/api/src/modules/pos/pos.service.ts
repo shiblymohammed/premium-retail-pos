@@ -138,11 +138,15 @@ export class PosService {
         where: { ...where, closedAt: { not: null } }, orderBy: { closedAt: 'desc' }, take: 20,
       }),
     ]);
-    return { drawer: drawer && this.publicDrawer(drawer), history: history.map(this.publicDrawer), drawerDenominations };
+    const payments = drawer && await this.prisma.invoicePayment.aggregate({
+      where: { cashDrawerId: drawer.id }, _sum: { systemAmount: true },
+    });
+    return { drawer: drawer && { ...this.publicDrawer(drawer), systemAmount: payments?._sum.systemAmount ?? new Prisma.Decimal(0) },
+      history: history.map(this.publicDrawer), drawerDenominations };
   }
 
-  private publicDrawer({ id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced }: CashDrawerSession) {
-    return { id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced };
+  private publicDrawer({ id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, systemAmount }: CashDrawerSession) {
+    return { id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, systemAmount };
   }
 
   async openCashDrawer(actor: Operator, dto: OpenCashDrawerDto, requestedLocationId?: string) {
@@ -167,7 +171,8 @@ export class PosService {
       const countedCash = new Prisma.Decimal(cents).div(100);
       if (drawer.closedAt) {
         const prior = drawer.cashBreakdown as typeof counts | null;
-        if (drawer.openingCashPlaced === dto.openingCashPlaced && drawer.countedCard?.equals(dto.countedCard)
+        if ((dto.systemAmount == null || drawer.systemAmount?.equals(dto.systemAmount))
+          && drawer.openingCashPlaced === dto.openingCashPlaced && drawer.countedCard?.equals(dto.countedCard)
           && prior?.length === counts.length && prior.every((row,i) => row.denomination === counts[i].denomination && row.count === counts[i].count))
           return this.publicDrawer(drawer);
         throw new ConflictException('This drawer has already been closed');
@@ -178,11 +183,16 @@ export class PosService {
         throw new BadRequestException('Denominations changed. Reopen the drawer and review your count.');
       }
       const totals = await this.drawerTotals(tx, drawer);
+      if (dto.checkoutSystemAmount != null && !totals.systemAmount.equals(dto.checkoutSystemAmount)) {
+        throw new ConflictException('Checkout entries changed. Reopen the drawer and review the updated total.');
+      }
       const closed = await tx.cashDrawerSession.update({
         where: { id: drawer.id },
-        data: { ...totals, closedAt: new Date(), countedCash, countedCard: dto.countedCard,
+        data: { expectedCash: totals.expectedCash, expectedCard: totals.expectedCard,
+          systemAmount: dto.systemAmount ?? totals.systemAmount, closedAt: new Date(), countedCash, countedCard: dto.countedCard,
           openingCashPlaced: dto.openingCashPlaced, cashBreakdown: counts },
       });
+      // Both physical balances include change held from opening. It cancels in the variance.
       const cash = countedCash.sub(totals.expectedCash);
       const card = new Prisma.Decimal(dto.countedCard).sub(totals.expectedCard);
       if (!cash.isZero() || !card.isZero()) {
@@ -204,12 +214,13 @@ export class PosService {
 
   private async drawerTotals(db: Prisma.TransactionClient, drawer: CashDrawerSession) {
     const [payments, refunds] = await Promise.all([
-      db.invoicePayment.groupBy({ by: ['method'], where: { cashDrawerId: drawer.id }, _sum: { amount: true } }),
+      db.invoicePayment.groupBy({ by: ['method'], where: { cashDrawerId: drawer.id }, _sum: { amount: true, systemAmount: true } }),
       db.invoiceRefund.groupBy({ by: ['method'], where: { cashDrawerId: drawer.id }, _sum: { amount: true } }),
     ]);
     const net = (method: 'CARD' | 'CASH') => new Prisma.Decimal(payments.find((row) => row.method === method)?._sum.amount ?? 0)
       .sub(refunds.find((row) => row.method === method)?._sum.amount ?? 0);
-    return { expectedCash: drawer.openingCash.add(net('CASH')), expectedCard: net('CARD') };
+    const systemAmount = payments.reduce((sum, row) => sum.add(row._sum.systemAmount ?? 0), new Prisma.Decimal(0));
+    return { expectedCash: drawer.openingCash.add(net('CASH')), expectedCard: net('CARD'), systemAmount };
   }
 
   private async getCheckoutLocation(actor: Operator, requestedLocationId?: string, permission?: PermissionKey) {

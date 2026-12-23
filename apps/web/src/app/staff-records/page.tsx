@@ -44,6 +44,7 @@ type Profile = {
   earlyCheckouts?: number;
   sales?: { bills: number; sales: string; previousSales: string; discounts: string; returns: number };
   drawers?: Array<{ closedAt: string; expectedCash: string; countedCash: string; difference: string }>;
+  roster?: { dates: string[]; completed: string[]; missed: string[] };
   payroll?: PayrollRow[];
   loans?: Loan[];
   canManagePayroll?: boolean;
@@ -116,6 +117,7 @@ export default function StaffRecordsPage() {
       .then((result) => {
         if (controller.signal.aborted) return;
         setProfile(result);
+        setSchedule(result.roster?.completed ?? []);
         setInputs((current) => ({ ...current, base: current.base || result.baseSalary || '' }));
       }).catch((error) => { if (!controller.signal.aborted) setError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -362,13 +364,19 @@ export default function StaffRecordsPage() {
         </div>}
         {activeView === 'payroll' && profile.payroll && <section className={styles.panel}>
           <h2>{editingPayroll ? 'Edit payroll draft' : 'Payroll'}</h2>
+          {profile.roster && <section aria-label="Duty roster for payroll">
+            <strong>Duty roster · {month}</strong>
+            <p>Scheduled days ({profile.roster.dates.length}) · {profile.roster.dates.map(d => d.slice(-2)).join(', ') || 'None'}</p>
+            <p>Absent · Missed shifts ({profile.roster.missed.length}) · {profile.roster.missed.map(d => d.slice(-2)).join(', ') || 'None'}</p>
+            <p className={styles.muted}>Only past shifts without a clock-in appear as missed. Saved payroll keeps the dates reviewed when it was created.</p>
+          </section>}
           {payroll && !editingPayroll ? <>
             <dl className={styles.facts}>{[
               ...payrollBreakdown(payroll),
               ['Net pay', money(payroll.net, payroll.currency)],
               ['Status', payroll.paidAt ? `Paid · ${payroll.paymentReference}` : 'Draft'],
             ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            {payroll.attendanceBasis && <p className={styles.muted}>{payroll.attendanceBasis.overtimeMinutes} overtime minutes · {payroll.attendanceBasis.lateDays} late days · {payroll.attendanceBasis.absences.length} absent scheduled days</p>}
+            {payroll.attendanceBasis && <p className={styles.muted}>{payroll.attendanceBasis.overtimeMinutes} overtime minutes · {payroll.attendanceBasis.lateDays} late days · {payroll.attendanceBasis.absences.length} absent scheduled days {payroll.attendanceBasis.absences.join(', ')}</p>}
             {!!draftRecoveries.length && <section className={styles.recoveries}>
               <h3>Deductions when paid</h3>
               <div className={styles.scroll}>
@@ -395,7 +403,8 @@ export default function StaffRecordsPage() {
             })}
             <fieldset className={styles.schedule}>
               <legend>Scheduled work dates for absence deductions</legend>
-              <p className={styles.muted}>Select completed days this employee was expected to work. Leave holidays and approved leave unselected.</p>
+              <p className={styles.muted}>New drafts start with past roster dates selected. Uncheck approved leave and holidays before applying any deduction.</p>
+              {profile.roster && <button type="button" className="admin-secondary" onClick={() => setSchedule(profile.roster?.completed ?? [])}>Use current roster</button>}
               <div>{monthDates.filter((date) => date < today && date >= staff.hireDate.slice(0, 10)).map((date) =>
                 <label key={date}><input type="checkbox" checked={schedule.includes(date)} aria-label={date}
                   onChange={(event) => setSchedule((previous) => event.target.checked ? [...previous, date] : previous.filter((day) => day !== date))} />{date.slice(-2)}</label>)}</div>

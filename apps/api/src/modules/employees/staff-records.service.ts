@@ -122,7 +122,7 @@ export class StaffRecordsService {
           AND invoice.created_at >= ${previousFrom} AND invoice.created_at < ${to}
       `) : undefined,
       includeCash ? this.prisma.$queryRaw<Array<{ closedAt: Date; expectedCash: string; countedCash: string; difference: string }>>(Prisma.sql`
-        SELECT closed_at AS "closedAt", expected_cash::text AS "expectedCash", counted_cash::text AS "countedCash",
+        SELECT closed_at AS "closedAt", (expected_cash - opening_cash)::text AS "expectedCash", (counted_cash - opening_cash)::text AS "countedCash",
           (counted_cash - expected_cash)::text AS difference
         FROM cash_drawer_sessions WHERE operator_id = ${staff.userId} AND location_id = ${staff.locationId}
           AND closed_at >= ${from} AND closed_at < ${to} ORDER BY closed_at DESC
@@ -145,7 +145,8 @@ export class StaffRecordsService {
         // Older audit entries may contain plain text.
       }
     }
-    return { staff, permissionDefinitions: PERMISSIONS, permissionDefaults: roleDefaults(staff.user.role), ...attendance,
+    const roster = viewPayroll && (viewAttendance || managePayroll) ? await this.payrollRoster(staff, month) : undefined;
+    return { staff, roster, permissionDefinitions: PERMISSIONS, permissionDefaults: roleDefaults(staff.user.role), ...attendance,
       canManagePayroll: viewPayroll && managePayroll, sales: sales?.[0], drawers, payroll,
       baseSalary: baseSalary?.monthlyBaseSalary,
       loans: loans?.map(({ repayments, ...loan }) => ({
@@ -159,6 +160,26 @@ export class StaffRecordsService {
         scheduled: repayments.find((item) => item.status === 'PENDING' && item.isPayrollDeduction && !item.payrollId)?.amount ?? null,
       })) };
 
+  }
+
+  private async payrollRoster(staff: Prisma.EmployeeGetPayload<{ select: typeof employeeFields }>, month: string) {
+    const timezone = staff.location.company.timezone;
+    const today = localDay(new Date(), timezone);
+    const days = await this.prisma.$queryRaw<Array<{ date: string; missed: boolean }>>(Prisma.sql`
+      SELECT d.work_date::text AS date, d.work_date < ${today}::date AND NOT EXISTS (
+        SELECT 1 FROM attendances a WHERE a.employee_id = d.employee_id AND a.location_id = d.location_id
+          AND a.punch_type = 'IN'
+          AND a.punch_timestamp >= ((d.work_date::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC')
+          AND a.punch_timestamp < (((d.work_date + 1)::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC')
+      ) AS missed
+      FROM duty_days d JOIN employees e ON e.id = d.employee_id
+      WHERE d.employee_id = ${staff.id} AND d.location_id = ${staff.locationId}
+        AND d.work_date >= e.hire_date::date AND d.work_date >= ${month + '-01'}::date
+        AND d.work_date < ${month + '-01'}::date + INTERVAL '1 month'
+      ORDER BY d.work_date
+    `);
+    return { dates: days.map(d => d.date), completed: days.filter(d => d.date < today).map(d => d.date),
+      missed: days.filter(d => d.missed).map(d => d.date) };
   }
 
   private async monthlyAttendance(staff: Prisma.EmployeeGetPayload<{ select: typeof employeeFields }>, month: string) {
@@ -412,7 +433,7 @@ export class StaffRecordsService {
     const { attendance, overtimeMinutes } = await this.monthlyAttendance(staff, dto.period);
     const timezone = staff.location.company.timezone;
     const today = localDay(new Date(), timezone);
-    const scheduledDates = [...new Set(dto.scheduledDates ?? [])].sort();
+    const scheduledDates = [...new Set(dto.scheduledDates ?? (await this.payrollRoster(staff, dto.period)).completed)].sort();
     if (scheduledDates.some((date) => {
       if (date.slice(0, 7) !== dto.period || date >= today || date < staff.hireDate.toISOString().slice(0, 10)) return true;
       const parsed = new Date(date + 'T00:00:00Z');

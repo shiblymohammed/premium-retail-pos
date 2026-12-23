@@ -9,7 +9,7 @@ import styles from './settlements.module.css';
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 
-const drawerColumns = ['Opening float', 'Expected cash', 'Counted cash', 'Cash difference', 'Expected card', 'Counted card', 'Card difference', 'Cash to remove'];
+const drawerColumns = ['System amount', 'Expected cash', 'Counted cash', 'Cash difference', 'Expected card', 'Counted card', 'Card difference', 'Net deposit'];
 
 type Store = { id: string; name: string; company?: { timezone?: string } };
 
@@ -22,7 +22,8 @@ type Settlement = {
   cadence: string;
   period: string;
   closedAt: string;
-  openingCash: string;
+  systemAmount: string | null;
+  netDeposit: string | null;
   openingCashPlaced: boolean | null;
   cashBreakdown: { denomination: number; count: number }[] | null;
   expectedCash: string;
@@ -118,12 +119,11 @@ export default function CashSettlementsPage() {
     return () => controller.abort();
   }, [token, from, to, locationId, canConsolidate, query]);
 
-  const cashToRemove = (row: Settlement) => Math.max(0, Number(row.countedCash) - Number(row.openingCash));
   const exportSettlement = (format: 'csv' | 'pdf') => {
-    const headers = ['Store', 'Operator', 'Closed at (UTC)', 'Currency', 'Reporting period', 'Opening float', 'Expected cash',
-      'Counted cash', 'Cash variance', 'Cash to remove', 'Expected card', 'Counted card', 'Card variance', 'Float returned'];
+    const headers = ['Store', 'Operator', 'Closed at (UTC)', 'Currency', 'Reporting period', 'System amount', 'Expected cash',
+      'Counted cash', 'Cash variance', 'Net deposit', 'Expected card', 'Counted card', 'Card variance', 'Float returned'];
     const records = rows.map((row) => [row.location, row.operator, row.closedAt, row.currency, row.period,
-      row.openingCash, row.expectedCash, row.countedCash, row.cashDifference, cashToRemove(row).toFixed(2),
+      row.systemAmount ?? '—', row.expectedCash, row.countedCash, row.cashDifference, row.netDeposit ?? '—',
       row.expectedCard, row.countedCard, row.cardDifference, row.openingCashPlaced == null ? '—' : row.openingCashPlaced ? 'Yes' : 'No']);
     const filename = `cash-settlements-${from}-to-${to}.csv`;
     if (format === 'pdf') downloadPdf('Cash settlements', `${records.length} closed drawers`, headers, records, filename);
@@ -143,7 +143,7 @@ export default function CashSettlementsPage() {
     <header>
       <a href="/reports">Back to Reports</a>
       <h1>Cash settlements</h1>
-      <p>Review expected and counted cash and card totals by drawer.</p>
+      <p>Net deposit is the closing system amount minus counted card. Expected and counted cash exclude the opening float. A dash means no system amount was recorded.</p>
     </header>
     <div className={styles.filters}>
       <label>From<input type="date" value={from} max={to} onChange={(e) => { if (e.target.value) setFrom(e.target.value); }} /></label>
@@ -168,8 +168,8 @@ export default function CashSettlementsPage() {
           <tbody>{entries.map((row) => <tr key={row.id}>
             <th scope="row">{row.location}<small>{row.operator} · {new Date(row.closedAt).toLocaleString(undefined, { timeZone: row.timezone })}</small>
               {row.openingCashPlaced != null && <small>Float returned · {row.openingCashPlaced ? 'Yes' : 'No'}</small>}
-              {row.cashBreakdown && <details><summary>Cash count</summary>{row.cashBreakdown.filter(r => r.count).map(r => <small key={r.denomination}>{r.count} × {money(String(r.denomination/100), row.currency)}</small>)}</details>}</th>
-            {[row.openingCash, row.expectedCash, row.countedCash, row.cashDifference, row.expectedCard, row.countedCard, row.cardDifference, cashToRemove(row).toFixed(2)].map((amount, index) => <td key={index} data-label={drawerColumns[index]} className={(index === 3 || index === 6) && Number(amount) < 0 ? styles.shortage : ''}>{money(amount, row.currency)}</td>)}
+              {row.cashBreakdown && <details><summary>Cash count including float</summary>{row.cashBreakdown.filter(r => r.count).map(r => <small key={r.denomination}>{r.count} × {money(String(r.denomination/100), row.currency)}</small>)}</details>}</th>
+            {[row.systemAmount, row.expectedCash, row.countedCash, row.cashDifference, row.expectedCard, row.countedCard, row.cardDifference, row.netDeposit].map((amount, index) => <td key={index} data-label={drawerColumns[index]} className={(index === 3 || index === 6) && Number(amount) < 0 ? styles.shortage : ''}>{amount == null ? '—' : money(amount, row.currency)}</td>)}
           </tr>)}</tbody>
         </table>
       </div>

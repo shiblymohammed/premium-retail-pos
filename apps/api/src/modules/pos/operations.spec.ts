@@ -21,22 +21,23 @@ describe('Duty roster and drawer', () => {
     expect(tx.dutyDay.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[100,0,true,0],[110,0,true,2],[100,5,false,1]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups) => {
+  it.each([[500,0,true,0,25],[500,0,true,2,30],[500,5,false,1,25]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups,sales) => {
     const drawer = { id:'drawer',openingCash:new Prisma.Decimal(opening) };
-    const store = { id:'outlet',type:'RETAIL_STORE',isActive:true,drawerDenominations:[1000,2000], notifyDrawerManager:enabled };
+    const store = { id:'outlet',type:'RETAIL_STORE',isActive:true,drawerDenominations:[500,2000], notifyDrawerManager:enabled };
     const db:any = {
       $transaction:(fn:any) => fn(db), $queryRaw:jest.fn(),
       location:{findUnique:async()=>store,findUniqueOrThrow:async()=>store},
       cashDrawerSession:{findFirst:async()=>drawer,update:async({data}:any)=>Object.assign(drawer,data,{ countedCard:new Prisma.Decimal(data.countedCard) })},
-      invoicePayment:{groupBy:async()=>[]},invoiceRefund:{groupBy:async()=>[]},
+      invoicePayment:{groupBy:async()=>[{method:'CASH',_sum:{amount:sales+5,systemAmount:75}}]},invoiceRefund:{groupBy:async()=>[{method:'CASH',_sum:{amount:5}}]},
       user:{findMany:jest.fn().mockResolvedValue([{id:'admin'}]),findUniqueOrThrow:async()=>actor},
       inAppNotification:{createMany:jest.fn()},
     };
     const service = new PosService(db);
-    const dto = { id:'drawer',counts,openingCashPlaced:false,countedCard:card };
+    const dto = { id:'drawer',counts:[{denomination:500,count:1},{denomination:2000,count:26}],openingCashPlaced:false,countedCard:card };
     await expect(service.closeCashDrawer(actor,{...dto,counts:[counts[0],counts[0]]})).rejects.toThrow('Denominations changed');
     const result = await service.closeCashDrawer(actor,dto);
-    expect(result.countedCash?.toFixed(2)).toBe('100.00');
+    expect(result.countedCash?.toFixed(2)).toBe('525.00');
+    expect(result.systemAmount?.toNumber()).toBe(75);
     expect(result.openingCashPlaced).toBe(false);
     expect(result).not.toHaveProperty('expectedCash');
     expect(result).not.toHaveProperty('expectedCard');

@@ -1,5 +1,5 @@
 import { Type, Transform } from 'class-transformer';
-import { IsArray, IsInt, IsBoolean, ArrayMinSize, ArrayMaxSize, ArrayUnique, ValidateNested, IsNumber, IsString, Max, Min } from 'class-validator';
+import { IsOptional, IsArray, IsInt, IsBoolean, ArrayMinSize, ArrayMaxSize, ArrayUnique, ValidateNested, IsNumber, IsString, Max, Min } from 'class-validator';
 
 export class OpenCashDrawerDto {
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -27,6 +27,12 @@ export class CloseCashDrawerDto {
   @Min(-9999999999.99)
   @Max(9999999999.99)
   countedCard: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999999999999.99)
+  systemAmount?: number;
+
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999999999999.99)
+  checkoutSystemAmount?: number;
 }
 
 export class DrawerSettingsDto {

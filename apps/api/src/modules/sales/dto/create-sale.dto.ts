@@ -69,6 +69,9 @@ export class CreateSaleDto {
   @Min(0.01)
   paymentAmount: number;
 
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(9999999999.99)
+  systemAmount?: number;
+
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

@@ -339,6 +339,7 @@ export default function PosTerminal() {
   }, [cart.length]);
   const [billDiscount, setBillDiscount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'ONLINE'>('CASH');
+  const [systemAmount, setSystemAmount] = useState('');
   const [cashTendered, setCashTendered] = useState('');
   const [transactionReference, setTransactionReference] = useState('');
   const [customerLookupOpen, setCustomerLookupOpen] = useState(false);
@@ -449,7 +450,8 @@ export default function PosTerminal() {
       cashTenderError = 'Cash received must cover the amount due.';
     }
   }
-  const cashPaymentBlocked = validateCashTender && (!cashTendered || Boolean(cashTenderError));
+  const invalidSystemAmount = !saleRetryPending && systemAmount !== '' && !/^\d{1,10}(?:\.\d{1,2})?$/.test(systemAmount);
+  const paymentBlocked = invalidSystemAmount || (validateCashTender && (!cashTendered || Boolean(cashTenderError)));
 
   const formatMoney = (amount: number | string, currency = terminal?.location.currency || 'INR') => new Intl.NumberFormat('en-IN', {
     style: 'currency',
@@ -1040,7 +1042,7 @@ export default function PosTerminal() {
     try {
       for (const line of cart) await recordCartRemoval(line);
       setBillDiscount('');
-      setCashTendered('');
+      setCashTendered(''); setSystemAmount('');
       setNotice('Basket cleared. All item removals were recorded.');
     } catch (caught) {
       setError(caught instanceof Error ? `Basket partially cleared. Remaining items were kept: ${caught.message}` : 'Basket partially cleared. Remaining items were kept.');
@@ -1052,7 +1054,7 @@ export default function PosTerminal() {
   }
 
   async function checkout() {
-    if (!token || !cart.length || busy || cashPaymentBlocked) return;
+    if (!token || !cart.length || busy || paymentBlocked) return;
     if (cart.some((line) => !baseQuantity(line))) {
       setError('Enter a quantity for every basket line.');
       return;
@@ -1084,6 +1086,7 @@ export default function PosTerminal() {
           ...(cashDrawerId ? { cashDrawerId } : {}),
           paymentMethod,
           paymentAmount: Number(saleTotals.net.toFixed(2)),
+          systemAmount: Number(systemAmount),
           ...(Number(billDiscount || 0) > 0 ? { [percentage ? 'billDiscountPercent' : 'billDiscountAmount']: Number(billDiscount) } : {}),
           ...(paymentMethod === 'CASH' ? { cashTenderedAmount: cashAmount } : {}),
           ...(paymentMethod !== 'CASH' && transactionReference.trim() ? { transactionReference: transactionReference.trim() } : {}),
@@ -1108,7 +1111,7 @@ export default function PosTerminal() {
         setCart([]);
         setLineDiscounts({});
         setBillDiscount('');
-        setCashTendered('');
+        setCashTendered(''); setSystemAmount('');
         setTransactionReference('');
         setCheckoutOpen(false);
         setNotice('Sale saved on this terminal; it is not finalized until it syncs successfully. The server will recheck current prices and discount limits.');
@@ -1138,7 +1141,7 @@ export default function PosTerminal() {
       setCart([]);
       setLineDiscounts({});
       setBillDiscount('');
-      setCashTendered('');
+      setCashTendered(''); setSystemAmount('');
       setTransactionReference('');
       setCheckoutOpen(false);
       setNotice(`Sale completed · ${payload.data.invoiceNumber}`);
@@ -1161,7 +1164,7 @@ export default function PosTerminal() {
           setCart([]);
           setLineDiscounts({});
           setBillDiscount('');
-          setCashTendered('');
+          setCashTendered(''); setSystemAmount('');
           setTransactionReference('');
           setCheckoutOpen(false);
           setNotice('Checkout was interrupted; the sale is saved locally with its original retry key. It is not finalized until sync succeeds.');
@@ -1706,6 +1709,11 @@ export default function PosTerminal() {
         <section className="checkout-modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
           <header><div><div className="eyebrow">PAYMENT</div><div className="heading-with-info"><h2 id="checkout-title">Complete sale</h2><InfoHint label="About checkout">Choose the payment method. For cash, enter the amount received to calculate change.</InfoHint></div><p>Review tender and confirm the amount received.</p></div><button className="modal-close" disabled={busy} onClick={() => setCheckoutOpen(false)} aria-label="Close checkout"><X size={16} className="inline-icon" aria-hidden="true" /></button></header>
           <div className="checkout-due"><span>Amount due</span><strong>{formatMoney(saleTotals.net)}</strong></div>
+          <label className="payment-select">System amount
+            <input type="number" inputMode="decimal" min="0" max="9999999999.99" step="0.01" placeholder="0.00"
+              value={systemAmount} disabled={saleRetryPending} onChange={event => setSystemAmount(event.target.value)} />
+            <small>{invalidSystemAmount ? 'Enter a non-negative amount with up to two decimal places.' : 'For net deposit only. Blank counts as zero.'}</small>
+          </label>
           <label className="payment-select">Payment method<select value={paymentMethod} disabled={saleRetryPending} onChange={(event) => setPaymentMethod(event.target.value as 'CASH' | 'CARD' | 'ONLINE')}><option value="CASH">Cash</option><option value="CARD">Card</option><option value="ONLINE">Online</option></select></label>
           {paymentMethod === 'CASH' ? <>
             <label className="payment-select">
@@ -1724,7 +1732,7 @@ export default function PosTerminal() {
             <div className="checkout-change"><span>Change due</span><strong>{formatMoney(Math.max(0, cashAmount - saleTotals.net))}</strong></div>
           </> : <label className="payment-select">{paymentMethod === 'CARD' ? 'Card terminal reference (optional)' : 'Online payment reference (optional)'}<input type="text" maxLength={120} value={transactionReference} disabled={saleRetryPending} onChange={(event) => setTransactionReference(event.target.value)} placeholder="Do not enter card numbers" /></label>}
           {error && <Feedback tone="error">{error}</Feedback>}
-          <button className="checkout-button" disabled={checkoutDisabled || cashPaymentBlocked} onClick={() => void checkout()}><span>{busy ? 'Completing…' : saleRetryPending ? 'Retry same sale safely' : 'Confirm payment'}</span><span><ArrowRight size="1em" className="inline-icon" aria-hidden="true" /></span></button>
+          <button className="checkout-button" disabled={checkoutDisabled || paymentBlocked} onClick={() => void checkout()}><span>{busy ? 'Completing…' : saleRetryPending ? 'Retry same sale safely' : 'Confirm payment'}</span><span><ArrowRight size="1em" className="inline-icon" aria-hidden="true" /></span></button>
         </section>
       </div>}
       {receiptHistoryOpen && <div className="receipt-overlay">

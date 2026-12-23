@@ -234,6 +234,7 @@ export default function OperationsPage() {
   const [transfers, setTransfers] = useState<StockTransfer[]>([]);
   const [replenishments, setReplenishments] = useState<ReplenishmentRequest[]>([]);
   const [locations, setLocations] = useState<LocationOption[]>([]);
+  const [returnMode, setReturnMode] = useState(false);
   const [routeLocations, setRouteLocations] = useState<TransferRouteLocation[]>([]);
   const [openingTransfer, setOpeningTransfer] = useState(false);
   const [catalog, setCatalog] = useState<CatalogOption[]>([]);
@@ -782,6 +783,7 @@ export default function OperationsPage() {
   }
 
   function openCreate() {
+    setReturnMode(false);
     // Start from the route filters if set, otherwise warehouse → the store chosen in the top bar
     setWarehouseChoices(null);
     setProductSearch('');
@@ -801,10 +803,16 @@ export default function OperationsPage() {
       (apiRole === 'SUPER_ADMIN' || locations.some(({ id }) => id === origin.id || id === destination.id));
   }
 
-  const selectedOrigin = routeLocations.find((location) => location.id === newOrigin);
-  const routeDestinations = selectedOrigin ? routeLocations.filter((location) => isTransferRoute(selectedOrigin, location)) : [];
+  const returnSources = locations.filter(l => l.type === 'RETAIL_STORE' || l.type === 'SUB_WAREHOUSE');
+  const origins = returnMode ? routeLocations.filter(l => returnSources.some(source => source.id === l.id)) : routeLocations;
+  const selectedOrigin = origins.find((location) => location.id === newOrigin);
+  const isReturn = (target: TransferRouteLocation) => selectedOrigin?.type === 'RETAIL_STORE'
+    ? ['MAIN_WAREHOUSE', 'SUB_WAREHOUSE'].includes(target.type)
+    : selectedOrigin?.type === 'SUB_WAREHOUSE' && target.type === 'MAIN_WAREHOUSE';
+  const routeDestinations = selectedOrigin ? routeLocations.filter((location) => isTransferRoute(selectedOrigin, location) && (!returnMode || isReturn(location)))
+    .sort((a, b) => Number(isReturn(b)) - Number(isReturn(a))) : [];
 
-  async function openTransferDraft() {
+  async function openTransferDraft(returnStock = false) {
     if (openingTransfer) return;
     setOpeningTransfer(true);
     try {
@@ -814,11 +822,12 @@ export default function OperationsPage() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || 'Could not load the transfer routes.');
       const choices: TransferRouteLocation[] = result.data;
-      const originId = fromFilter !== 'ALL' ? fromFilter : locationFilter;
+      const originId = returnStock ? (restockDestination?.id ?? (returnSources.length === 1 ? returnSources[0].id : '')) : fromFilter !== 'ALL' ? fromFilter : locationFilter;
       const origin = choices.find(({ id }) => id === originId);
-      const destination = choices.find(({ id }) => id === toFilter);
+      const destination = returnStock ? undefined : choices.find(({ id }) => id === toFilter);
       setRouteLocations(choices.filter((source) => choices.some((target) => isTransferRoute(source, target))));
       openCreate();
+      setReturnMode(returnStock);
       setNewOrigin(origin && choices.some((target) => isTransferRoute(origin, target)) ? origin.id : '');
       setNewDest(origin && destination && isTransferRoute(origin, destination) ? destination.id : '');
     } catch (error) {
@@ -912,7 +921,10 @@ export default function OperationsPage() {
         </div>
         {!receiveOnly && <div className={styles.headerActions}>
           <button type="button" className={styles.ghostButton} onClick={requestRestock} disabled={loading || !!apiError || !canRequestTransfers || !apiToken || openingRestock || openingTransfer || !restockDestination || restockDestination.type === 'MAIN_WAREHOUSE' || (restockDestination.type === 'RETAIL_STORE' && !catalog.length) || (restockDestination.type === 'SUB_WAREHOUSE' && !canGenerateDepotRestock)}>{openingRestock ? 'Loading warehouses…' : 'Request restock'}</button>
-          <button type="button" className={styles.primaryButton} onClick={openTransferDraft} disabled={loading || !!apiError || !canRequestTransfers || !apiToken || openingTransfer || openingRestock || !locations.length || !catalog.length}><Icon name="plus" size={16} /> {openingTransfer ? 'Loading transfer routes…' : 'New transfer'}</button>
+          {returnSources.length > 0 && restockDestination?.type !== 'MAIN_WAREHOUSE' && canRequestTransfers &&
+            <button type="button" className={styles.ghostButton} onClick={() => openTransferDraft(true)}
+              disabled={loading || !!apiError || !apiToken || openingTransfer || openingRestock || !catalog.length}>Return to warehouse</button>}
+          <button type="button" className={styles.primaryButton} onClick={() => openTransferDraft()} disabled={loading || !!apiError || !canRequestTransfers || !apiToken || openingTransfer || openingRestock || !locations.length || !catalog.length}><Icon name="plus" size={16} /> {openingTransfer ? 'Loading transfer routes…' : 'New transfer'}</button>
         </div>}
       </header>
 
@@ -1350,8 +1362,8 @@ export default function OperationsPage() {
             <div className={styles.modalHead}>
               <span className={`${styles.modalIcon} ${styles.icon_transit}`}><Icon name="truck" size={18} /></span>
               <div>
-                <h2 id="create-title">{manualRestock ? 'Request restock' : 'New transfer'}</h2>
-                <p>{manualRestock ? 'Choose a supplying warehouse and enter the quantities your store needs.' : 'Pick the route, the products and how it travels.'}</p>
+                <h2 id="create-title">{manualRestock ? 'Request restock' : returnMode ? 'Return to warehouse' : 'New transfer'}</h2>
+                <p>{manualRestock ? 'Choose a supplying warehouse and enter the quantities your store needs.' : returnMode ? 'Select the sending outlet or sub-warehouse and choose the receiving warehouse.' : 'Choose the route and products to transfer.'}</p>
               </div>
               <button type="button" className={styles.modalClose} disabled={isCreatingBusy} onClick={() => setCreateModalOpen(false)} aria-label="Close"><Icon name="x" size={16} /></button>
             </div>
@@ -1374,24 +1386,25 @@ export default function OperationsPage() {
                     <div>
                       <small className={styles.groupLabel}>From</small>
                       <div className={styles.options}>
-                        {routeLocations.map((l) => (
+                        {origins.map((l) => (
                           <button key={l.id} type="button" className={`${styles.option} ${newOrigin === l.id ? styles.optionOn : ''}`} onClick={() => {
                             setNewOrigin(l.id);
-                            if (!routeLocations.some((destination) => destination.id === newDest && isTransferRoute(l, destination))) setNewDest('');
+                            if (returnMode || !routeLocations.some((destination) => destination.id === newDest && isTransferRoute(l, destination))) setNewDest('');
                           }} aria-pressed={newOrigin === l.id}>
-                            <Icon name={isWarehouse(l.name) ? 'warehouse' : 'store'} size={15} />{l.name}
+                            <Icon name={l.type !== 'RETAIL_STORE' ? 'warehouse' : 'store'} size={15} />{l.name}
                           </button>
                         ))}
                       </div>
                     </div>
-                    <button type="button" className={styles.routeArrow} onClick={() => { setNewOrigin(newDest); setNewDest(newOrigin); }} disabled={!newOrigin || !newDest} title="Swap From and To" aria-label="Swap From and To"><Icon name="swap" size={16} /></button>
+                    <button type="button" className={styles.routeArrow} onClick={() => { setNewOrigin(newDest); setNewDest(newOrigin); }} disabled={returnMode || !newOrigin || !newDest} title="Swap From and To" aria-label="Swap From and To"><Icon name="swap" size={16} /></button>
                     <div>
                       <small className={styles.groupLabel}>To</small>
                       <div className={styles.options}>
                         {!selectedOrigin && <small>Choose an origin first.</small>}
+                        {selectedOrigin && !routeDestinations.length && <small>No receiving warehouse available.</small>}
                         {routeDestinations.map((l) => (
                           <button key={l.id} type="button" className={`${styles.option} ${newDest === l.id ? styles.optionOn : ''}`} onClick={() => setNewDest(l.id)} aria-pressed={newDest === l.id}>
-                            <Icon name={isWarehouse(l.name) ? 'warehouse' : 'store'} size={15} />{l.name}
+                            <Icon name={l.type !== 'RETAIL_STORE' ? 'warehouse' : 'store'} size={15} />{l.name}{isReturn(l) && ' · Return'}
                           </button>
                         ))}
                       </div>

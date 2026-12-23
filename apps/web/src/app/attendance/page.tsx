@@ -32,6 +32,7 @@ type Today = {
   breakMinutes?: number;
   overtimeMinutes?: number;
   earlyMinutes?: number;
+  scheduled: boolean;
   status: 'NOT_STARTED' | 'WORKING' | 'COMPLETED';
   nextAction: 'IN' | 'OUT' | null;
   punches: Punch[];
@@ -50,7 +51,7 @@ type HistoryDay = {
 };
 
 const HISTORY_LABEL: Record<HistoryDay['status'], string> = {
-  present: 'On time', late: 'Late arrival', absent: 'No attendance', off: 'No punch recorded', future: 'Not yet',
+  present: 'On time', late: 'Late arrival', absent: 'Missed duty · review', off: 'No punch recorded', future: 'Not yet',
 };
 
 function pad(value: number) { return String(value).padStart(2, '0'); }
@@ -316,7 +317,7 @@ export default function AttendancePage() {
 
         <section className={styles.mainGrid}>
           <article id="shift" className={styles.actionPanel}>
-            <div className={styles.panelHeading}><div><span className={styles.sectionLabel}>TODAY · {today.localDate}</span><div className="heading-with-info"><h2>Shift check-in</h2><InfoHint label="About shift check-in">Attendance entries are recorded against your assigned location.</InfoHint></div><p>Manage your punches for today.</p></div><span className={`${styles.statusPill} ${statusClass}`}><i />{statusLabel}</span></div>
+            <div className={styles.panelHeading}><div><span className={styles.sectionLabel}>TODAY · {today.localDate} · {today.scheduled ? 'Scheduled' : 'Not rostered'}</span><div className="heading-with-info"><h2>Shift check-in</h2><InfoHint label="About shift check-in">Attendance entries are recorded against your assigned location.</InfoHint></div><p>Manage your punches for today.</p></div><span className={`${styles.statusPill} ${statusClass}`}><i />{statusLabel}</span></div>
 
             <div className={styles.shiftSummary}>
               {today.status === 'NOT_STARTED' && <>
@@ -378,8 +379,8 @@ export default function AttendancePage() {
                 </div>
               </div>
               {!history.length && <p className={styles.emptyHistory}>No attendance history is available for this period.</p>}
-              <div className={styles.gridLegend}><span>On time</span><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g1}`} /><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g2}`} /><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g3}`} /><span>Late</span><i className={`${styles.heatCell} ${styles.heat_late}`} /><span>Absent</span><i className={`${styles.heatCell} ${styles.heat_absent}`} /><span>No record</span><i className={`${styles.heatCell} ${styles.heat_off}`} /></div>
-              <p className={styles.gridNote}>Darker green means a longer recorded shift. A day without a punch is left neutral; no schedule is inferred.</p>
+              <div className={styles.gridLegend}><span>On time</span><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g1}`} /><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g2}`} /><i className={`${styles.heatCell} ${styles.heat_present} ${styles.g3}`} /><span>Late</span><i className={`${styles.heatCell} ${styles.heat_late}`} /><span>Missed duty</span><i className={`${styles.heatCell} ${styles.heat_absent}`} /><span>No record</span><i className={`${styles.heatCell} ${styles.heat_off}`} /></div>
+              <p className={styles.gridNote}>Darker green means a longer recorded shift. Missed duty means a past rostered day has no clock-in.</p>
             </article>
 
             <article className={styles.recentPanel}>

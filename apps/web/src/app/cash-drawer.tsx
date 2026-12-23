@@ -11,6 +11,7 @@ type Drawer = {
   openedAt: string;
   closedAt: string | null;
   openingCash: string;
+  systemAmount: string;
   openingCashPlaced: boolean | null;
   countedCash: string | null;
   countedCard: string | null;
@@ -46,6 +47,8 @@ export function CashDrawer({
   const [answer, setAnswer] = useState('');
   const counts = values.map(denomination => ({ denomination, count: Number(quantities[denomination] || 0) }));
   const cash = counts.reduce((sum, row) => sum + row.denomination * row.count, 0) / 100;
+  const [systemOverride, setSystemOverride] = useState<string | null>(null);
+  const system = systemOverride ?? drawer?.systemAmount ?? '0';
   const [card, setCard] = useState('');
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -81,7 +84,7 @@ export function CashDrawer({
   }, [refresh, open, refreshKey]);
 
   useEffect(() => {
-    setQuantities({}); setCard(''); setAnswer(''); setReview(false); setOpening('');
+    setQuantities({}); setSystemOverride(null); setCard(''); setAnswer(''); setReview(false); setOpening('');
   }, [drawer?.id, locationId, open, values.join(',')]);
 
   async function submit(event: FormEvent) {
@@ -93,7 +96,7 @@ export function CashDrawer({
     setError('');
     try {
       const saved = await request(drawer ? '/close' : '/open', drawer
-        ? { id: drawer.id, counts, openingCashPlaced: answer === 'yes', countedCard: Number(card) }
+        ? { id: drawer.id, counts, openingCashPlaced: answer === 'yes', countedCard: Number(card), systemAmount: Number(system), checkoutSystemAmount: Number(drawer.systemAmount ?? 0) }
         : { openingCash: Number(opening) }) as Drawer;
       onDrawer(saved.closedAt ? null : saved.id);
       setDrawer(saved.closedAt ? null : saved);
@@ -119,7 +122,7 @@ export function CashDrawer({
     </button>}
     <AdminModal isOpen={open} onClose={closeDialog} title="Cash drawer" maxWidth="600px"
       badgeIcon={<Wallet size={22} aria-hidden="true" />}
-      subtitle={!ready ? undefined : drawer ? 'Count all cash, including the opening float, before setting it aside.' : 'Enter the cash available for change at the start of the shift.'}
+      subtitle={!ready ? undefined : drawer ? 'Count all cash including opening cash. The POS subtracts the opening float automatically.' : 'Enter the cash available for change at the start of the shift.'}
       footer={<>
         <button type="button" className="admin-secondary" disabled={busy} onClick={review ? () => setReview(false) : closeDialog}>{review ? 'Edit count' : 'Done'}</button>
         {drawer && closeHref ? <Link className="admin-primary" href={closeHref}>Settle in Checkout</Link> :
@@ -133,8 +136,10 @@ export function CashDrawer({
         {ready && <form id={formId} onSubmit={(event) => void submit(event)}>
           {drawer ? <>
             <dl className="drawer-summary">
+              {(review || closeHref) && <div><dt>Total system amount</dt><dd>{formatMoney(system)}</dd></div>}
               <div><dt>Opening float</dt><dd>{formatMoney(drawer.openingCash)}</dd></div>
-              {!closeHref && <div><dt>Cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
+              {!closeHref && <div><dt>All cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
+              {review && <div><dt>Cash excluding float</dt><dd>{formatMoney(cash - Number(drawer.openingCash))}</dd></div>}
               {review && <div><dt>Card total</dt><dd>{formatMoney(card)}</dd></div>}
             </dl>
             {!closeHref && (review ? <fieldset style={{border:'none', padding:0}}>
@@ -154,7 +159,13 @@ export function CashDrawer({
                   <small>{formatMoney(count*denomination/100)}</small>
                 </label>)}
               </div>
-              <div className="drawer-fields"><label>Card terminal net total
+              <div className="drawer-fields">
+                <label>Total system amount
+                  <input type="number" inputMode="decimal" min="0" max="999999999999.99" step="0.01" required
+                    value={system} onChange={event => setSystemOverride(event.target.value)} />
+                  <small>Checkout entries total {formatMoney(drawer.systemAmount ?? 0)}. Correct if needed.</small>
+                </label>
+                <label>Card terminal net total
                 <input type="number" inputMode="decimal" min="-9999999999.99" max="9999999999.99" step="0.01" required placeholder="0.00" value={card} onChange={(event) => setCard(event.target.value)} />
               </label></div>
             </>)}
@@ -174,7 +185,7 @@ export function CashDrawer({
         {history.length > 0 && <details className="drawer-history">
           <summary><LockKeyhole size={15} aria-hidden="true" /> Recent settlements</summary>
           {history.map((row) => <div className="drawer-history-row" key={row.id}>
-            <span>{new Date(row.closedAt!).toLocaleString(undefined, { timeZone: timezone })}<small>Cash {formatMoney(row.countedCash ?? 0)} · Card {formatMoney(row.countedCard ?? 0)}</small></span>
+            <span>{new Date(row.closedAt!).toLocaleString(undefined, { timeZone: timezone })}<small>System {row.systemAmount == null ? '—' : formatMoney(row.systemAmount)} · Cash {formatMoney(row.countedCash ?? 0)} · Card {formatMoney(row.countedCard ?? 0)}</small></span>
             {row.openingCashPlaced != null && <span>Float returned · {row.openingCashPlaced ? 'Yes' : 'No'}</span>}
           </div>)}
         </details>}
