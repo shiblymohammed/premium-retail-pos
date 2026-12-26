@@ -431,26 +431,17 @@ export class StaffRecordsService {
   }
 
   async updateOutletStaff(id: string, dto: UpdateEmployeeDto, actor: RequestUser) {
-    return this.updateStaffProfile(id, dto, actor);
-  }
-
-  async updateStaffProfile(id: string, dto: UpdateEmployeeDto, actor: RequestUser) {
+    if (actor.role !== Role.STORE_MANAGER) throw new ForbiddenException('Only outlet managers can edit employees here');
     if (dto.locationId !== undefined || dto.reportingToId !== undefined) {
       throw new ForbiddenException('Change location or reporting assignments in the user directory');
     }
     if (!Object.values(dto).some((value) => value !== undefined)) throw new BadRequestException('Enter a profile change');
     const scope: Prisma.EmployeeWhereInput = { id, userId: { not: actor.userId }, ...this.locationScope(actor) };
-    if (actor.role !== Role.SUPER_ADMIN) {
-      scope.user = {
-        role: { in: actor.role === Role.STORE_MANAGER ? OUTLET_STAFF_ROLES : [
-          Role.CENTRAL_MANAGER, Role.SUB_WAREHOUSE_MANAGER, Role.STORE_MANAGER, ...OUTLET_STAFF_ROLES,
-        ] },
-        locationScopes: { some: {}, every: { locationId: { in: actor.locationIds } } },
-      };
-    } else {
-      scope.user = { role: { not: Role.SUPER_ADMIN } };
-    }
-    if (actor.role === Role.STORE_MANAGER) scope.location = { type: 'RETAIL_STORE' };
+    scope.user = {
+      role: { in: OUTLET_STAFF_ROLES },
+      locationScopes: { some: {}, every: { locationId: { in: actor.locationIds } } },
+    };
+    scope.location = { type: 'RETAIL_STORE' };
     try {
       const result = await this.prisma.employee.updateMany({
         where: scope, data: {

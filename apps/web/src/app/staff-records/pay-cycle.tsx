@@ -81,7 +81,7 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
         <label>{config.mode==='FIXED'?'Weekly pay':'Hourly rate'} ({currency})<input required type="number" min="0.01" step=".01" value={config.rate} onChange={e=>setConfig({...config,rate:e.target.value})}/></label>
         <label>Week starts<select value={config.week} onChange={e=>setConfig({...config,week:e.target.value})}>{['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((d,i)=><option key={d} value={i}>{d}</option>)}</select></label>
         <label>Standard hours per day<input type="number" min=".01" max="24" required step=".01" value={config.hours} onChange={e=>setConfig({...config,hours:e.target.value})}/></label>
-        <label>Priority · Superadmin<select disabled={!admin} value={config.priority} onChange={e=>setConfig({...config,priority:e.target.value})}><option value="BANK">Account Pay first</option><option value="LOAN">Loan first</option></select></label>
+        {admin&&<label>Payment priority<select value={config.priority} onChange={e=>setConfig({...config,priority:e.target.value})}><option value="BANK">Account Pay first</option><option value="LOAN">Loan first</option></select></label>}
         <button className="admin-primary" disabled={busy}>Save pay settings</button>
       </form>:<>
       <form className={s.editor} onSubmit={e=>{e.preventDefault();void run('draft',{...form,...(!+form.account&&{bankDate:'',reference:''}),revision:draft?.revision})}}>

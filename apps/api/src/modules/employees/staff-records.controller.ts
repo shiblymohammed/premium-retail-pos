@@ -140,13 +140,6 @@ export class StaffRecordsController {
     return { data: await this.staff.updateOutletStaff(id, dto, actor) };
   }
 
-  @Patch(':id/profile')
-  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  @Permission('staff.manage')
-  async updateProfile(@Param('id') id: string, @Body() dto: UpdateEmployeeDto, @CurrentUser() actor: RequestUser) {
-    return { data: await this.staff.updateStaffProfile(id, dto, actor) };
-  }
-
   @Get('me/payroll')
   async ownPayroll(@CurrentUser() actor: RequestUser) {
     return { data: await this.staff.ownPayroll(actor) };

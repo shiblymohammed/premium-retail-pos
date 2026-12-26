@@ -6,9 +6,8 @@ import { useAccess } from '@/lib/permissions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { getStoredSession } from '@/lib/auth';
 import { OutletStaffEditor } from './outlet-staff-editor';
-import { AdminModal } from '@/components/admin/admin-modal';
 import { Feedback } from '@/components/ui/feedback';
-import { money, staffRequest, deactivateStaff, type PayrollRow } from './records-api';
+import { money, staffRequest, type PayrollRow } from './records-api';
 import styles from './records.module.css';
 
 type DirectoryEntry = { id: string; firstName: string; lastName: string; employeeCode: string; location: { name: string } };
@@ -54,7 +53,6 @@ export default function StaffRecordsPage() {
   const manager = actor?.role === 'STORE_MANAGER';
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [view, setView] = useState<'activity' | 'payroll' | 'loans'>('activity');
-  const [archiveOpen, setArchiveOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [collection, setCollection] = useState<{
     loan: Loan; id: string; method: 'MANUAL' | 'NEXT_PAYROLL'; amount: string; reference: string;
@@ -148,32 +146,13 @@ export default function StaffRecordsPage() {
     } finally { setBusy(false); }
   }
 
-  async function archiveEmployee() {
-    if (!profile || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await deactivateStaff(profile.staff.userId);
-      setArchiveOpen(false);
-      setNotice('Staff account archived. Payroll and attendance history remain available.');
-      setReload((value) => value + 1);
-    } catch (caught) {
-      setArchiveOpen(false);
-      setError(caught instanceof Error ? caught.message : 'Could not archive this staff account.');
-    } finally { setBusy(false); }
-  }
-
   const visibleEmployees = directory.filter((row) =>
     `${row.firstName} ${row.lastName} ${row.employeeCode} ${row.location.name}`.toLowerCase().includes(employeeSearch.trim().toLowerCase()));
   const selectedEmployee = directory.find((row) => row.id === selected);
   const selectionOutsideSearch = selectedEmployee && !visibleEmployees.some((row) => row.id === selected);
   const canMaintainOutlet = manager && !accessLoading && can('staff.manage', true);
-  const adminActor = actor?.role === 'SUPER_ADMIN' || actor?.role === 'ADMIN';
-  const targetRole = profile?.staff.user.role;
-  const canEditAdmin = adminActor && targetRole !== 'SUPER_ADMIN' && (actor?.role === 'SUPER_ADMIN' || targetRole !== 'ADMIN')
-    && !accessLoading && can('staff.manage', true);
   const canEdit = profile?.staff.id === selected && profile.staff.userId !== actor?.id &&
-    (canEditAdmin || (canMaintainOutlet && ['STAFF', 'CASHIER', 'INVENTORY'].includes(profile.staff.user.role)));
+    canMaintainOutlet && ['STAFF', 'CASHIER', 'INVENTORY'].includes(profile.staff.user.role);
   const visibleViews: Array<typeof view> = [];
   if (profile?.attendance !== undefined) visibleViews.push('activity');
   if (profile?.payroll) visibleViews.push('payroll');
@@ -197,15 +176,11 @@ export default function StaffRecordsPage() {
       </select></label>
       {activeView==='activity'&&<label>Month<input type="month" value={month} disabled={busy || !!editor} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label>}
       {canEdit && <button type="button" className="admin-secondary" disabled={busy || !!editor} onClick={() => setEditor('edit')}>Edit employee</button>}
-      {canEdit && canEditAdmin && profile?.staff.isActive && <button type="button" className="admin-secondary" disabled={busy || !!editor} onClick={() => setArchiveOpen(true)}>Archive account</button>}
     </div>
-    {editor && (editor === 'new' ? canMaintainOutlet : canEdit) && <OutletStaffEditor outlet={manager} staff={editor === 'edit' ? profile?.staff : undefined}
+    {editor && (editor === 'new' ? canMaintainOutlet : canEdit) && <OutletStaffEditor staff={editor === 'edit' ? profile?.staff : undefined}
       onCancel={() => setEditor(null)} onSaved={(id) => { setSelected(id); setEditor(null); setReload((value) => value + 1); }} />}
     {notice && <Feedback tone="success">{notice}</Feedback>}
-    {archiveOpen && profile && <AdminModal isOpen title="Archive staff account?" onClose={() => { if (!busy) setArchiveOpen(false); }} footer={<>
-      <button type="button" className="admin-secondary" disabled={busy} onClick={() => setArchiveOpen(false)}>Cancel</button>
-      <button type="button" className="admin-primary" disabled={busy} onClick={() => void archiveEmployee()}>Archive account</button>
-    </>}><p>{profile.staff.firstName} {profile.staff.lastName} will lose login access. Payroll and attendance history stay available.</p></AdminModal>}
+
     {visibleViews.length > 0 && <nav className={styles.tabs} aria-label="Staff record sections">
       {visibleViews.map((section) =>
         <button className={activeView === section ? 'admin-primary' : 'admin-secondary'} key={section} type="button"

@@ -61,3 +61,22 @@ describe('Staff report visibility', () => {
     expect(comparison).toMatchObject({ includeSales: sales, includeCash: cash });
   });
 });
+
+describe('Staff Records employee edits', () => {
+  it.each([Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.SUB_WAREHOUSE_MANAGER])('rejects %s', async role => {
+    const service = new StaffRecordsService({} as never, {} as never);
+    await expect(service.updateOutletStaff('employee', { firstName: 'Maya' },
+      { role, userId:'actor', locationIds:['store'] } as RequestUser)).rejects.toThrow('Only outlet managers');
+  });
+
+  it('restricts outlet edits to other staff within the assigned stores', async () => {
+    const updateMany = jest.fn().mockResolvedValue({count:1});
+    const service = new StaffRecordsService({employee:{updateMany}} as never, {} as never);
+    await service.updateOutletStaff('employee', {firstName:'Maya'},
+      {role:Role.STORE_MANAGER,userId:'manager',locationIds:['store']} as RequestUser);
+    expect(updateMany.mock.calls[0][0].where).toMatchObject({
+      id:'employee', userId:{not:'manager'}, location:{type:'RETAIL_STORE'},
+      user:{locationScopes:{every:{locationId:{in:['store']}}}},
+    });
+  });
+});
