@@ -8,7 +8,7 @@ import { StockAmount } from '@/components/ui/stock-amount';
 import { stockQuantity } from '@/lib/stock-quantity';
 import { API_BASE, getData } from '../dashboard/data';
 import { ConfirmAction } from '@/components/ui/confirm-action';
-import { AuditCharts } from '../dashboard/audits-summary';
+import { AuditCharts } from './analytics';
 import s from './audits.module.css';
 
 type Site = { id: string; name: string; companyId: string };
@@ -110,7 +110,7 @@ export default function Audits() {
       <div className={s.tabs}><button aria-pressed={tab==='current'} onClick={() => setTab('current')}>Current · {rows.length}</button>
         {admin && <button aria-pressed={tab==='analytics'} onClick={()=>setTab('analytics')}>Analytics</button>}
         <button aria-pressed={tab==='history'} onClick={()=>setTab('history')}>History</button></div>
-      {tab==='analytics' && admin ? <AuditCharts token={auth.accessToken} detailed key={revision}/> :
+      {tab==='analytics' && admin ? <AuditCharts token={auth.accessToken} key={revision}/> :
        tab==='history' ? <section className={s.card}>
         <div className={s.row}><div><h2>Count history</h2><p>Latest 30 decisions · Expand a location to review differences.</p></div>
           <select aria-label="History location" value={site} onChange={e=>setSite(e.target.value)}>

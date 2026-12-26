@@ -1,3 +1,4 @@
+import { InfoHint } from '@/components/ui/info-hint';
 import styles from './settlements.module.css';
 
 export type Settlement = {
@@ -69,7 +70,7 @@ export function Settlements({rows}:{rows:Settlement[]}) {
 
   return <section className={styles.page}>
     <header><h2>Cash settlements</h2>
-      <p>Net deposit = system amount − counted card. Cash excludes the opening float. A dash means the amount was unavailable and excluded from totals.</p>
+      <InfoHint label="About net deposit">Net deposit = system amount − counted card. Cash excludes the opening float. A dash means the amount was unavailable and excluded from totals.</InfoHint>
     </header>
     {!rows.length && <p>No matching closed drawers for this period.</p>}
     {[...new Set(rows.map(r=>r.currency))].map(currency=><Overview key={currency} currency={currency} rows={rows.filter(r=>r.currency===currency)}/>)}

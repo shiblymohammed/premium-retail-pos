@@ -980,7 +980,6 @@ export default function OperationsPage() {
 
   const statusTabs: Array<{ key: StatusFilter; label: string }> = [
     { key: 'ALL', label: 'All' },
-    { key: 'PENDING', label: 'Needs action' },
     { key: 'TRANSIT', label: 'In transit' },
     { key: 'RECEIVED', label: 'Received' },
   ];
@@ -1023,7 +1022,7 @@ export default function OperationsPage() {
       ) : <>
       {/* ---------- Summary cards ---------- */}
       <section className={styles.summaryGrid} aria-label="Transfer summary">
-        <button type="button" className={`${styles.summaryCard} ${styles.summaryAmber} ${filterStatus === 'PENDING' ? styles.summaryOn : ''}`} onClick={() => setFilterStatus(filterStatus === 'PENDING' ? 'ALL' : 'PENDING')}>
+        <button type="button" aria-pressed={filterStatus === 'PENDING'} className={`${styles.summaryCard} ${styles.summaryAmber} ${filterStatus === 'PENDING' ? styles.summaryOn : ''}`} onClick={() => setFilterStatus(filterStatus === 'PENDING' ? 'ALL' : 'PENDING')}>
           <i className={styles.summaryIcon}><Icon name="clock" size={18} /></i>
           <div className={styles.summaryMain}>
             <span className={styles.summaryLabel}>Needs your action</span>

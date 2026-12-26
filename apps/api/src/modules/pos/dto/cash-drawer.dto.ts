@@ -42,3 +42,15 @@ export class DrawerSettingsDto {
   @IsInt({ each: true }) @Min(1, { each: true }) @Max(100000000, { each: true })
   drawerDenominations: number[];
 }
+
+export class BulkDrawerSettingsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayUnique() @IsString({ each: true })
+  locationIds: string[];
+
+  @IsOptional() @Transform(({obj,key}) => obj[key]) @IsBoolean()
+  notifyDrawerManager?: true | false;
+
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(40) @ArrayUnique()
+  @IsInt({ each: true }) @Min(1, { each: true }) @Max(100000000, { each: true })
+  drawerDenominations?: number[];
+}

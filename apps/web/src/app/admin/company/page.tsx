@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { DrawerSettings } from './drawer-settings';
 import { getStoredSession } from '@/lib/auth';
 import { Feedback } from '@/components/ui/feedback';
 import Link from 'next/link';
@@ -62,7 +63,8 @@ const typeLabels: Record<string, string> = {
 
 export default function CompanySettingsPage() {
   // Navigation Tabs
-  const [activeTab, setActiveTab] = useState<'NETWORK' | 'PROFILE'>('NETWORK');
+  const [drawerToken,setDrawerToken] = useState('');
+  const [activeTab, setActiveTab] = useState<'NETWORK' | 'PROFILE' | 'DRAWERS'>('NETWORK');
 
   // Company Profile State
   const [companyName, setCompanyName] = useState('');
@@ -121,7 +123,12 @@ export default function CompanySettingsPage() {
   const [managerRoleFilter, setManagerRoleFilter] = useState<'ALL' | ManagerOption['role']>('ALL');
 
   useEffect(() => {
-    const token = getStoredSession()?.accessToken;
+    const session = getStoredSession();
+    const token = session?.accessToken;
+    if (session?.user.role === 'SUPER_ADMIN' && token) {
+      setDrawerToken(token);
+      if (new URLSearchParams(window.location.search).get('tab') === 'drawers') setActiveTab('DRAWERS');
+    }
     if (!token) return;
     if (new URLSearchParams(window.location.search).get('tab') === 'profile') setActiveTab('PROFILE');
     const headers = { Authorization: `Bearer ${token}` };
@@ -443,13 +450,15 @@ export default function CompanySettingsPage() {
         <div className="admin-heading-actions">
           <div className="admin-view-switch" role="group" aria-label="Company section">
             <button type="button" aria-pressed={activeTab === 'NETWORK'} onClick={() => { setActiveTab('NETWORK'); window.history.replaceState(null, '', '/admin/company'); }}>Locations</button>
-            <button type="button" aria-pressed={activeTab === 'PROFILE'} onClick={() => setActiveTab('PROFILE')}>Company profile</button>
+            <button type="button" aria-pressed={activeTab === 'PROFILE'} onClick={() => { setActiveTab('PROFILE'); window.history.replaceState(null, '', '/admin/company?tab=profile'); }}>Company profile</button>
+            {drawerToken && <button type="button" aria-pressed={activeTab === 'DRAWERS'} onClick={() => { setActiveTab('DRAWERS'); window.history.replaceState(null, '', '/admin/company?tab=drawers'); }}>Cash drawers</button>}
           </div>
-          <button type="button" className="admin-primary" disabled={profileState === 'loading'} onClick={openAddLocation}>
+          {activeTab !== 'DRAWERS' && <button type="button" className="admin-primary" disabled={profileState === 'loading'} onClick={openAddLocation}>
             <Plus size={16} aria-hidden="true" /> Add location
-          </button>
+          </button>}
         </div>
       </header>
+      {activeTab === 'DRAWERS' && drawerToken && <DrawerSettings token={drawerToken} />}
 
       {activeTab === 'NETWORK' && <section className="company-network" aria-labelledby="network-overview">
         <div className="company-network-heading">
@@ -467,7 +476,7 @@ export default function CompanySettingsPage() {
             <span><Icon size={18} aria-hidden="true" /> {label}</span>
             <strong>{profileState === 'ready' ? count : '—'}</strong>
           </button>)}
-          <button type="button" className="company-network-metric company-network-profile" onClick={() => setActiveTab('PROFILE')}>
+          <button type="button" className="company-network-metric company-network-profile" onClick={() => { setActiveTab('PROFILE'); window.history.replaceState(null, '', '/admin/company?tab=profile'); }}>
             <span><Landmark size={18} aria-hidden="true" /> Company profile</span>
             <strong>{profileState === 'loading' ? 'Loading…' : profileState === 'error' ? 'Unavailable' : companyId ? 'Complete' : 'Setup needed'}</strong>
             {profileState === 'ready' && companyId && <small>{currency} · Invoice prefix {invoicePrefix || 'pending'}</small>}

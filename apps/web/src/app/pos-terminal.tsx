@@ -38,6 +38,7 @@ import { quickCashAmounts, SETTINGS_STORAGE_PREFIX, type UserPreferences } from 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 
 type Variant = {
+  checkoutPrice?:string|null;
   id: string;
   sku: string;
   barcode: string | null;
@@ -218,7 +219,7 @@ async function replaceOfflineProducts(products: Product[], locationId: string) {
     hasVariants: product.hasVariants,
     sellingPrice: product.sellingPrice,
     variants: (product.variants || []).filter((variant) => variant.isActive).map((variant) => ({
-      id: variant.id, sku: variant.sku, barcode: variant.barcode, name: variant.name, isActive: true,
+      id: variant.id, checkoutPrice:variant.checkoutPrice, sku: variant.sku, barcode: variant.barcode, name: variant.name, isActive: true,
     })),
   }));
   const db = await openOfflineSalesDb();
@@ -246,7 +247,7 @@ async function saveOfflineProducts(products: Product[], locationId: string) {
       hasVariants: product.hasVariants,
       sellingPrice: product.sellingPrice,
       variants: (product.variants || []).filter((variant) => variant.isActive).map((variant) => ({
-        id: variant.id, sku: variant.sku, barcode: variant.barcode, name: variant.name, isActive: true,
+        id: variant.id, checkoutPrice:variant.checkoutPrice, sku: variant.sku, barcode: variant.barcode, name: variant.name, isActive: true,
       })),
     });
     const transaction = store.transaction;
@@ -391,8 +392,8 @@ export default function PosTerminal() {
   const visibleVariants = useMemo(() => activeVariants
     .filter(({ product }) => selectedCategory === 'All categories' || product.category?.name === selectedCategory)
     .sort((a, b) => {
-      if (catalogSort === 'price-low') return Number(a.product.sellingPrice) - Number(b.product.sellingPrice);
-      if (catalogSort === 'price-high') return Number(b.product.sellingPrice) - Number(a.product.sellingPrice);
+      if (catalogSort === 'price-low') return Number(a.variant.checkoutPrice??a.product.sellingPrice) - Number(b.variant.checkoutPrice??b.product.sellingPrice);
+      if (catalogSort === 'price-high') return Number(b.variant.checkoutPrice??b.product.sellingPrice) - Number(a.variant.checkoutPrice??a.product.sellingPrice);
       return a.product.name.localeCompare(b.product.name) || a.variant.name.localeCompare(b.variant.name);
     }), [activeVariants, catalogSort, selectedCategory]);
 
@@ -643,7 +644,7 @@ export default function PosTerminal() {
     let products: Product[];
     try {
       const searchParameter = cleaned ? `&search=${encodeURIComponent(cleaned)}` : '';
-      const response = await fetch(`${API_BASE}/products?isActive=true${searchParameter}`, {
+      const response = await fetch(`${API_BASE}/products?isActive=true&locationId=${encodeURIComponent(terminal?.location.id??'')}${searchParameter}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
         cache: 'no-store',
       });
@@ -688,7 +689,7 @@ export default function PosTerminal() {
         .finally(() => setCatalogLoading(false));
     }, query.trim() ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [query, searchProducts, terminal, token]);
+  }, [query, searchProducts, terminal, token, stockRevision]);
 
   useEffect(() => {
     if (!token || !terminal || stockVariantIds.length === 0) return;
@@ -792,6 +793,8 @@ export default function PosTerminal() {
   }, [checkoutDisabled, checkoutDisabledForClear, checkoutOpen, clearBasketOpen, customerLookupOpen, drawerOpen, returnsOpen, terminal, offlineDrawerOpen]);
 
   function addToCart(product: Product, variant: Variant) {
+    const unitPrice=Number(variant.checkoutPrice===undefined?product.sellingPrice:variant.checkoutPrice);
+    if(!(unitPrice>0)){setError('Price unavailable. Verify the opening cost or set a price.');return;}
     const stock = stockBalances[variant.id];
     if (stock && Number(stock.quantityBaseUnits) <= 0) {
       setNotice('');
@@ -812,7 +815,7 @@ export default function PosTerminal() {
         quantity: 1,
         unit: 'BASE_UNIT',
         unitsPerCarton: product.sellByCarton === false ? 1 : product.unitsPerCarton ?? 1,
-        sellingPrice: Number(product.sellingPrice),
+        sellingPrice: unitPrice,
       }];
     });
     setQuery('');
@@ -1440,6 +1443,7 @@ export default function PosTerminal() {
               <div className="product-tiles">
                 {visibleVariants.map(({ product, variant }) => {
                   const ProductIcon = getProductIcon(product);
+                  const price=variant.checkoutPrice===undefined?product.sellingPrice:variant.checkoutPrice;
                   const stock = stockBalances[variant.id];
                   const qty = stock ? Number(stock.quantityBaseUnits) : null;
                   const isNegative = stock && (stock.negativeAvailable || (qty !== null && qty <= 0));
@@ -1452,11 +1456,11 @@ export default function PosTerminal() {
                         <strong title={product.name}>{product.name}</strong>
                         <span className="product-variant-name">{variant.name}</span>
                         <span className="product-sku">{variant.sku}</span>
-                        <strong className="product-price">{formatMoney(product.sellingPrice)} <small>/ {product.baseUnit}</small></strong>
+                        <strong className="product-price">{Number(price)>0?formatMoney(price!):"Price pending"} <small>/ {product.baseUnit}</small></strong>
                       </div>
                       <div className="product-tile-actions">
                         <span className={`stock-chip ${isNegative ? 'negative' : isLow ? 'low' : ''}`}>{stock ? <>{isNegative && <b aria-hidden="true"><TriangleAlert size={10} aria-hidden="true" /></b>}{isNegative ? `${stock.formattedQuantity} · Out of stock` : isLow ? `${stock.formattedQuantity} in stock · Low stock` : `${stock.formattedQuantity} in stock`}</> : isOnline ? 'Checking stock…' : 'Stock unavailable offline'}</span>
-                        <button type="button" className="tile-add-button" aria-label={`Add ${product.name} to basket`} disabled={busy || saleRetryPending || Boolean(isNegative)} onClick={() => addToCart(product, variant)}><span><Plus size="1em" className="inline-icon" aria-hidden="true" /></span><span className="tile-add-label">Add</span></button>
+                        <button type="button" className="tile-add-button" aria-label={`Add ${product.name} to basket`} disabled={busy || saleRetryPending || Boolean(isNegative)||!(Number(price)>0)} onClick={() => addToCart(product, variant)}><span><Plus size="1em" className="inline-icon" aria-hidden="true" /></span><span className="tile-add-label">Add</span></button>
                       </div>
                     </article>
                   );

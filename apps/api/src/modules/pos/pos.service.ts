@@ -1,3 +1,4 @@
+import {priceCatalogue} from '../inventory/pricing';
 import { can, PermissionKey } from '../../common/decorators/permission.decorator';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CashDrawerSession, InvoiceStatus, LocationType, Prisma, Role } from '@prisma/client';
@@ -50,8 +51,8 @@ export class PosService {
   }
 
   async getOfflineCatalog(actor: Operator, requestedLocationId?: string) {
-    await this.getCheckoutLocation(actor, requestedLocationId);
-    return this.prisma.product.findMany({
+    const location=await this.getCheckoutLocation(actor, requestedLocationId);
+    const products=await this.prisma.product.findMany({
       // The current catalogue schema is global (Product has no companyId); only safe sale fields are exposed here.
       where: { isActive: true, variants: { some: { isActive: true } } },
       select: {
@@ -61,7 +62,7 @@ export class PosService {
         unitsPerCarton: true,
         sellByCarton: true,
         hasVariants: true,
-        sellingPrice: true,
+        priceMode:true, sellingPrice: true,
         variants: {
           where: { isActive: true },
           select: { id: true, sku: true, barcode: true, name: true, isActive: true },
@@ -70,6 +71,7 @@ export class PosService {
       },
       orderBy: { name: 'asc' },
     });
+    return this.prisma.$transaction(tx=>priceCatalogue(tx,location.companyId,products),{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
   }
 
   async logCartDeletion(
@@ -227,7 +229,7 @@ export class PosService {
     const locationId = checkoutLocationId(actor, requestedLocationId, permission);
     const location = await this.prisma.location.findUnique({
       where: { id: locationId },
-      select: { id: true, name: true, drawerDenominations: true, type: true, isActive: true, auditSalesPaused: true, company: { select: { currency: true, timezone: true, requireCheckoutDrawer: true } } },
+      select: { id: true, name: true, companyId:true, drawerDenominations: true, type: true, isActive: true, auditSalesPaused: true, company: { select: { currency: true, timezone: true, requireCheckoutDrawer: true } } },
     });
     if (!location) throw new NotFoundException('Retail store not found');
     if (!location.isActive || location.type !== LocationType.RETAIL_STORE) {

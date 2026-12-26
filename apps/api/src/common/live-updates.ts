@@ -13,7 +13,7 @@ export function changeTopic(path: string) {
     case 'pos': return route[1] === 'roster' ? 'team' : 'drawer';
     case 'reports': return route[1] === 'notifications' ? 'inbox' : undefined;
     case 'sales': return route[1]==='quote'?undefined:'stock';
-    case 'products': case 'inventory': case 'trade': case 'receiving': return 'stock';
+    case 'costing': case 'products': case 'inventory': case 'trade': case 'receiving': return 'stock';
   }
 }
 

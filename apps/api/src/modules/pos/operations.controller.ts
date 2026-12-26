@@ -7,7 +7,7 @@ import { CurrentUser, RequestUser } from '../../common/decorators/current-user.d
 import { Roles } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
 import { PrismaService } from '../../prisma/prisma.service';
-import { DrawerSettingsDto } from './dto/cash-drawer.dto';
+import { BulkDrawerSettingsDto, DrawerSettingsDto } from './dto/cash-drawer.dto';
 
 class DutyChange {
   @IsString() employeeId: string;
@@ -44,6 +44,30 @@ export class OperationsController {
       data: { notifyDrawerManager: dto.notifyDrawerManager, drawerDenominations: dto.drawerDenominations.sort((a,b) => a-b) },
     });
     if (!result.count) throw new BadRequestException('Choose an active outlet');
+    return { data: true };
+  }
+
+  @Post('drawer-settings/bulk')
+  @Roles(Role.SUPER_ADMIN)
+  async configureOutlets(@Body() dto: BulkDrawerSettingsDto) {
+    const { locationIds, drawerDenominations, notifyDrawerManager } = dto;
+    if (!drawerDenominations && typeof notifyDrawerManager !== 'boolean') {
+      throw new BadRequestException('Choose settings to change');
+    }
+    const where = { id: { in: locationIds }, isActive: true, type: LocationType.RETAIL_STORE };
+    await this.db.$transaction(async tx => {
+      if (drawerDenominations) {
+        const stores = await tx.location.findMany({ where, select: { company: { select: { currency: true } } } });
+        if (new Set(stores.map(s => s.company.currency)).size > 1) {
+          throw new BadRequestException('Choose outlets with the same currency');
+        }
+      }
+      const result = await tx.location.updateMany({ where, data: {
+        ...(typeof notifyDrawerManager === 'boolean' && { notifyDrawerManager }),
+        ...(drawerDenominations && { drawerDenominations: [...drawerDenominations].sort((a,b) => a-b) }),
+      } });
+      if (result.count !== locationIds.length) throw new BadRequestException('Choose active retail outlets only');
+    });
     return { data: true };
   }
 

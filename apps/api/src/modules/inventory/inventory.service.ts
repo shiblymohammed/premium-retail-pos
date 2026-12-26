@@ -5,6 +5,9 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import {can} from '../../common/decorators/permission.decorator';
+import type {RequestUser} from '../../common/decorators/current-user.decorator';
+import {ForbiddenException} from '@nestjs/common';
 import { createHash } from 'crypto';
 import { MovementType, Prisma, StockState } from '@prisma/client';
 import { convertToBaseUnits, formatMixedUnitQuantity } from '../products/unit-conversion';
@@ -90,15 +93,27 @@ export class InventoryService {
 
   async receiveSupplierStock(
     dto: SupplierReceiptDto,
-    actor: { userId: string },
+    actor: Pick<RequestUser,'userId'> & Partial<RequestUser>,
     rawIdempotencyKey: string | undefined,
   ) {
     const idempotencyKey = this.requireIdempotencyKey(rawIdempotencyKey);
     const receiptNumber = dto.receiptNumber.trim();
     const supplierName = dto.supplierName.trim();
     if (!receiptNumber || !supplierName) throw new BadRequestException('Supplier and receipt number are required');
+    if (!dto.purchaseOrderId && dto.lines.some(line=>!line.unitCost)) {
+      throw new BadRequestException('Enter the supplier price per base unit for each direct receipt line');
+    }
+    const paid = new Prisma.Decimal(dto.amountPaid ?? 0);
+    const paymentReference = dto.paymentReference?.trim() || receiptNumber;
+    if (paid.gt(0)) {
+      if (dto.purchaseOrderId) throw new BadRequestException('Record purchase order payments separately');
+      if (!actor.role || !can({role:actor.role,permissionOverrides:actor.permissionOverrides},'purchasing.payments',actor.role==='ADMIN')) {
+        throw new ForbiddenException('Supplier payment permission required');
+      }
+    }
     const inputLines = dto.lines.map((line) => ({
       variantId: line.variantId.trim(),
+      ...(!dto.purchaseOrderId && {directCost:line.unitCost}),
       cartons: line.cartons ?? 0,
       looseBaseUnits: line.looseBaseUnits ?? 0,
     })).sort((a, b) => a.variantId.localeCompare(b.variantId));
@@ -107,6 +122,8 @@ export class InventoryService {
       actorId: actor.userId,
       locationId: dto.locationId,
       receiptNumber,
+      purchaseOrderId:dto.purchaseOrderId,
+      ...(paid.gt(0) && {paid:paid.toString(), paymentReference}),
       supplierName,
       notes: dto.notes?.trim() || null,
       lines: inputLines,
@@ -144,6 +161,8 @@ export class InventoryService {
           await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${dto.purchaseOrderId} FOR UPDATE`;
           const order = await tx.purchaseOrder.findFirst({ where: { id: dto.purchaseOrderId, locationId: dto.locationId }, include: { lines: true } });
           if (!order) throw new NotFoundException('Purchase order not found for this location');
+          const site = await tx.location.findUniqueOrThrow({ where:{id:dto.locationId}, select:{ company:{select:{currency:true}} } });
+          if (site.company.currency !== order.currency) throw new BadRequestException('Purchase order currency differs from the company currency');
           if (supplierName.toLowerCase() !== order.supplierName.toLowerCase()) {
             throw new BadRequestException('The supplier must match the purchase order');
           }
@@ -158,10 +177,23 @@ export class InventoryService {
             }
           }
         }
+        let purchaseOrderId=dto.purchaseOrderId;
+        if(!purchaseOrderId){
+          const site=await tx.location.findUniqueOrThrow({where:{id:dto.locationId},select:{company:{select:{currency:true}}}});
+          const lines=normalizedLines.map(line=>({variantId:line.variantId,quantity:line.quantityBaseUnits,unitCost:line.directCost!}));
+          const total=lines.reduce((sum,line)=>sum.plus(new Prisma.Decimal(line.unitCost).mul(line.quantity)),new Prisma.Decimal(0));
+          if(paid.gt(total)) throw new BadRequestException('Amount paid exceeds purchase total');
+          const order=await tx.purchaseOrder.create({data:{
+            locationId:dto.locationId,number:receiptNumber.toUpperCase(),supplierName,currency:site.company.currency,
+            actorId:actor.userId,lines:{create:lines},
+            ...(paid.gt(0) && {payments:{create:{actorId:actor.userId,amount:paid,reference:paymentReference}}})
+          }});
+          purchaseOrderId=order.id;
+        }
         const receipt = await tx.supplierReceipt.create({
           data: {
             receiptNumber,
-            purchaseOrderId: dto.purchaseOrderId,
+            purchaseOrderId,
             supplierName,
             locationId: dto.locationId,
             receivedByUserId: actor.userId,
@@ -192,7 +224,7 @@ export class InventoryService {
       if (this.isUniqueConflict(error)) {
         const collided = await this.findSupplierReceiptReplay(idempotencyKey, payloadHash);
         if (collided) return collided;
-        throw new ConflictException('Receipt number or idempotency key is already in use');
+        throw new ConflictException('Purchase or receipt reference is already in use');
       }
       throw error;
     }

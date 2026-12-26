@@ -1,3 +1,4 @@
+import {applyPrices} from '../inventory/pricing';
 import { can, type PermissionOverrides } from '../../common/decorators/permission.decorator';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InvoiceStatus, LocationType, MovementType, PaymentMethod, Prisma, RefundMethod, RefundType, ReturnDisposition, Role, StockState } from '@prisma/client';
@@ -72,10 +73,11 @@ export class SalesService {
         `);
         const variants = await tx.variant.findMany({
           where: { id: { in: lineVariantIds }, isActive: true, product: { isActive: true } },
-          include: { product: { select: { id: true, name: true, baseUnit: true, unitsPerCarton: true, sellByCarton: true, sellingPrice: true } } },
+          include: { product: { select: { id: true, name: true, baseUnit: true, unitsPerCarton: true, sellByCarton: true, priceMode:true, sellingPrice: true } } },
         });
         if (variants.length !== lineVariantIds.length) throw new NotFoundException('One or more active product variants were not found');
-        const variantById = new Map(variants.map((variant) => [variant.id, variant]));
+        await applyPrices(tx,location.companyId,variants);
+      const variantById = new Map(variants.map((variant) => [variant.id, variant]));
         const lines = dto.lines.map((input) => {
           const variant = variantById.get(input.variantId)!;
           const ratio = variant.product.sellByCarton === false ? null : variant.product.unitsPerCarton;
@@ -294,7 +296,7 @@ export class SalesService {
       `);
       const user = users[0];
       const locationId = await this.authorizeCheckout(tx, actor, user, dto.locationId);
-      const location = await tx.location.findUnique({ where: { id: locationId }, select: { id: true, type: true, isActive: true, isAuditLocked: true } });
+      const location = await tx.location.findUnique({ where: { id: locationId }, select: { id: true, companyId:true, type: true, isActive: true, isAuditLocked: true } });
       if (!location?.isActive || location.type !== LocationType.RETAIL_STORE) throw new ForbiddenException('Choose an active retail store for checkout');
       if (location.isAuditLocked) throw new ConflictException('Location is locked for a stock audit');
       await tx.$queryRaw(Prisma.sql`
@@ -304,9 +306,10 @@ export class SalesService {
       `);
       const variants = await tx.variant.findMany({
         where: { id: { in: variantIds }, isActive: true, product: { isActive: true } },
-        include: { product: { select: { name: true, baseUnit: true, unitsPerCarton: true, sellByCarton: true, sellingPrice: true } } },
+        include: { product: { select: { name: true, baseUnit: true, unitsPerCarton: true, sellByCarton: true, priceMode:true, sellingPrice: true } } },
       });
       if (variants.length !== variantIds.length) throw new NotFoundException('One or more active product variants were not found');
+      await applyPrices(tx,location.companyId,variants);
       const byId = new Map(variants.map((variant) => [variant.id, variant]));
       const lines = dto.lines.map((input) => {
         const variant = byId.get(input.variantId)!;

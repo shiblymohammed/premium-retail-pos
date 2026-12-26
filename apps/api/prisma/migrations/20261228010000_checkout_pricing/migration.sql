@@ -1,0 +1,2 @@
+ALTER TABLE products ADD COLUMN price_mode TEXT NOT NULL DEFAULT 'LEGACY'
+  CHECK (price_mode IN ('LEGACY','AVERAGE','MANUAL'));

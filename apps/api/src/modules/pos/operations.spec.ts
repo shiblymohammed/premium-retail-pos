@@ -51,3 +51,24 @@ describe('Duty roster and drawer', () => {
     }
   });
 });
+
+describe('Bulk cash drawer settings', () => {
+  const locationIds = ['one','two'];
+  const updateMany = jest.fn();
+  const findMany = jest.fn();
+  const controller = new OperationsController({ $transaction: (fn:any) => fn({location:{updateMany,findMany}}) } as any);
+  it('preserves notes and coins when only changing manager alerts', async () => {
+    updateMany.mockResolvedValueOnce({count:2});
+    await controller.configureOutlets({locationIds,notifyDrawerManager:false});
+    expect(updateMany).toHaveBeenCalledWith({where:{id:{in:locationIds},isActive:true,type:'RETAIL_STORE'},data:{notifyDrawerManager:false}});
+  });
+  it('rejects stale selections within the transaction', async () => {
+    updateMany.mockResolvedValueOnce({count:1});
+    await expect(controller.configureOutlets({locationIds,notifyDrawerManager:true})).rejects.toThrow('active retail');
+  });
+  it('rejects mixed currencies and empty patches', async () => {
+    findMany.mockResolvedValueOnce(['USD','EUR'].map(currency=>({company:{currency}})));
+    await expect(controller.configureOutlets({locationIds,drawerDenominations:[100]})).rejects.toThrow('same currency');
+    await expect(controller.configureOutlets({locationIds})).rejects.toThrow('Choose settings');
+  });
+});

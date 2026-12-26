@@ -139,6 +139,8 @@ describe('InventoryService ledger balances', () => {
         findMany: jest.fn().mockResolvedValue([variant]),
         findFirst: jest.fn().mockResolvedValue(variant),
       },
+      location:{findUniqueOrThrow:jest.fn().mockResolvedValue({company:{currency:'USD'}})},
+      purchaseOrder:{create:jest.fn().mockResolvedValue({id:'instant'})},
       supplierReceipt: {
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({
           id: 'receipt-id',
@@ -158,14 +160,14 @@ describe('InventoryService ledger balances', () => {
       locationId: 'location-id',
       receiptNumber: 'SUP-100',
       supplierName: 'Supplier Ltd',
-      lines: [{ variantId: 'variant-id', cartons: 2, looseBaseUnits: 3 }],
+      lines: [{ variantId: 'variant-id', cartons: 2, looseBaseUnits: 3, unitCost: '10.50' }],
     }, { userId: 'receiver-id' }, 'idempotency-100');
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(tx.supplierReceipt.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         receivedByUserId: 'receiver-id',
-        lines: { create: [expect.objectContaining({ quantityBaseUnits: 23, unitsPerCarton: 10 })] },
+        lines: { create: [expect.objectContaining({ directCost: "10.50", quantityBaseUnits: 23, unitsPerCarton: 10 })] },
       }),
     }));
     expect(tx.inventoryMovement.create).toHaveBeenCalledWith({

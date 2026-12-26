@@ -27,6 +27,7 @@ export default function TradePage() {
   const [locationId, setLocationId] = useState('');
   const [tab, setTab] = useState<TradeTab>('orders');
   const [receiptSearch, setReceiptSearch] = useState('');
+  const [immediate,setImmediate]=useState(false);
   const [receiving, setReceiving] = useState<Order | null>(null);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState('');
@@ -116,12 +117,12 @@ export default function TradePage() {
       <button type="button" className="admin-secondary" onClick={() => setRetryCatalogue((value) => value + 1)}>Retry</button>
     }>{catalogueError}</Feedback>}
     {token && location && (tab === 'orders' || tab === 'payments') && (canOrder || canPay) && <PurchaseOrders key={locationId} view={tab} token={token} locationId={locationId} locationName={location.name} catalogue={catalogue}
-      canPay={canPay} canOrder={canOrder} reload={reload} onReceive={setReceiving} />}
+      canPay={canPay} canOrder={canOrder} reload={reload} onPurchase={()=>setImmediate(true)} onReceive={setReceiving} />}
     {token && location && tab === 'receipts' && (canOrder || canPay) && <GoodsReceipts key={locationId} token={token} locationId={locationId} initialSearch={receiptSearch} />}
     {token && location?.type === 'RETAIL_STORE' && canCredit && tab === 'credit' && <CustomerCredit key={locationId} token={token} locationId={locationId} />}
-    {location && receiving && <StockIntake mode="supplier" apiBase={API} token={token} locations={[location]} initialLocation={location.name}
+    {location && (receiving || immediate) && <StockIntake mode="supplier" apiBase={API} token={token} locations={[location]} initialLocation={location.name}
       variants={catalogue}
-      purchaseOrder={receiving} onCancel={() => setReceiving(null)}
-      onSaved={(message) => { setReceiving(null); setNotice(message); setReload((value) => value + 1); }} />}
+      purchaseOrder={receiving??undefined} onCancel={() => { setImmediate(false); setReceiving(null); }}
+      onSaved={(message) => { setImmediate(false); setReceiving(null); setNotice(message); setReload((value) => value + 1); }} />}
   </main>;
 }

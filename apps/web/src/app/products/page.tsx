@@ -45,6 +45,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { PillDropdown } from '@/components/ui/pill-dropdown';
 import { getStoredSession } from '@/lib/auth';
 import styles from './products.module.css';
+import {CostLink, CostPanel, useCosts} from '../costing/costs';
 import { StockIntake, type IntakeMode, type StockLocation } from './stock-intake';
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
@@ -62,6 +63,7 @@ interface ProductItem {
   category: string;
   location: string;
   price: number;
+  manual: boolean;
   purchasePrice?: number;
   acquisitionCost?: { unitCost: string; currency: string; orderNumber: string };
   reorderLevel?: number | null;
@@ -137,7 +139,7 @@ export default function ProductsPage() {
   const { can, loading: accessLoading } = useAccess(operator.token);
   const canImport = can('stock.intake', ['SUPER_ADMIN', 'ADMIN', 'CENTRAL_MANAGER', 'STORE_MANAGER', 'INVENTORY'].includes(operator.role));
   const canEditPrices = !accessLoading && can('products.prices', ['SUPER_ADMIN', 'ADMIN'].includes(operator.role));
-  const canSeeCost = can('products.cost', ['SUPER_ADMIN', 'ADMIN', 'INVENTORY'].includes(operator.role));
+  const canSeeCost = operator.role==='SUPER_ADMIN'||(!accessLoading && can('products.cost', false));
   const [priceTarget, setPriceTarget] = useState<ProductItem | null>(null);
   const [priceInput, setPriceInput] = useState('');
   const [priceReason, setPriceReason] = useState('');
@@ -175,9 +177,23 @@ export default function ProductsPage() {
   const [productSaveError, setProductSaveError] = useState('');
   const productDialogRef = useRef<HTMLDialogElement>(null);
   const productNameRef = useRef<HTMLInputElement>(null);
+  const [costId,showCost]=useState('');
+  const costLocation=stockLocations.find(l=>l.name===selectedLocation)?.id??'';
+  const {result:costs,error:costError}=useCosts(canSeeCost?operator.token:'',costLocation,reloadKey);
+  const bySku=new Map(costs?.rows.map(r=>[r.id,r]));
+  function priceDetails(product:ProductItem){
+    const row=canSeeCost && bySku.get(product.variantId);
+    const amount=product.price>0?formatPrice(product.price):'Price pending';
+    return <div className={styles.priceDetails}>
+      {product.manual && <small>Selling price</small>}
+      {!product.manual && row ? <button type="button" onClick={()=>showCost(row.id)} aria-label={`View price for ${product.sku}`}><b>{amount}</b></button> : <b>{amount}</b>}
+      <small>per {product.baseUnit}</small>
+      {row && costs && (product.manual || row.needsOpening) && <CostLink row={row} currency={costs.currency} open={()=>showCost(row.id)}/>}
+    </div>;
+  }
   const productUnit = newProdBaseUnit.trim() || 'packet';
   useLiveRefresh(['stock','audits','transfers'],()=>setReloadKey(n=>n+1),
-    !!(loading || addProductModalOpen || intakeMode || savingProduct));
+    !!(costId || loading || addProductModalOpen || intakeMode || savingProduct));
   const cartonSize = Number(newProdCartonRatio);
   const validCartonSize = Number.isInteger(cartonSize) && cartonSize >= 2 && cartonSize <= 1000000;
 
@@ -215,7 +231,7 @@ export default function ProductsPage() {
     setLoading(true);
     setCurrency(null);
     Promise.all([
-      fetch(`${API_BASE}/products?isActive=true`, { headers, cache: 'no-store' }),
+      fetch(`${API_BASE}/products?isActive=true${costLocation ? "&locationId="+encodeURIComponent(costLocation) : ""}`, { headers, cache: 'no-store' }),
       fetch(`${API_BASE}/locations?isActive=true`, { headers, cache: 'no-store' }),
     ]).then(async ([productResponse, locationResponse]) => {
       if (!productResponse.ok || !locationResponse.ok) throw new Error('Product catalogue could not be loaded from the API.');
@@ -274,7 +290,8 @@ export default function ProductsPage() {
           barcode: variant.barcode || '',
           category: product.category?.name || 'Uncategorised',
           location: selectedLocations.length === 1 ? selectedLocations[0].name : '',
-          price: Number(product.sellingPrice || 0),
+          price: Number(variant.checkoutPrice === undefined ? product.sellingPrice : variant.checkoutPrice),
+          manual: product.priceMode === "MANUAL",
           purchasePrice: product.purchasePrice == null ? undefined : Number(product.purchasePrice),
           acquisitionCost: variant.acquisitionCost ?? undefined,
           reorderLevel: product.reorderLevel,
@@ -290,7 +307,7 @@ export default function ProductsPage() {
       }
     }).finally(() => { if (!currencyController.signal.aborted) setLoading(false); });
     return () => currencyController.abort();
-  }, [reloadKey, selectedLocation]);
+  }, [reloadKey, selectedLocation, costLocation]);
 
   const handleLocationChange = (loc: string) => {
     setSelectedLocation(loc);
@@ -496,7 +513,7 @@ export default function ProductsPage() {
       const response = await fetch(`${API_BASE}/products${priceTarget ? `/${priceTarget.productId}/prices` : editingPackaging ? `/${editingPackaging.productId}` : ''}`, {
         method: priceTarget || editingPackaging ? 'PATCH' : 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(priceTarget ? { sellingPrice: Number(priceInput), reason: priceReason } : editingPackaging ? {
+        body: JSON.stringify(priceTarget ? { sellingPrice: priceInput.trim() ? Number(priceInput) : null, reason: priceReason } : editingPackaging ? {
           unitsPerCarton: newProdHasCartons ? cartonSize : null,
           reorderLevel: reorderInput === '' ? null : Number(reorderInput),
           sellByCarton: newProdHasCartons && newProdSellByCarton,
@@ -513,7 +530,7 @@ export default function ProductsPage() {
             sku: newProdSku.trim().toUpperCase(),
             barcode: newProdBarcode.trim() || undefined,
           }],
-          sellingPrice: Number(newProdPrice),
+          sellingPrice: newProdPrice.trim() ? Number(newProdPrice) : undefined,
           purchasePrice: 0,
           priceChangeReason: 'Initial catalogue setup',
         }),
@@ -600,6 +617,7 @@ export default function ProductsPage() {
   return (
     <div className={styles.appWrapper}>
       <div className={`${styles.page} app-page`}>
+        {canSeeCost && costError && <Feedback tone="error">{costError}</Feedback>}
         {notification && <Feedback toast tone={notification.type} onDismiss={() => setNotification(null)}>{notification.message}</Feedback>}
 
         {/* ---------- Header ---------- */}
@@ -652,7 +670,7 @@ export default function ProductsPage() {
               <Icon name="upload" size={15} /> Export
             </button>
             {canImport && <button type="button" className={styles.ghostButton} disabled={!products.length || !stockLocations.length} onClick={() => setIntakeMode('opening')}>Import opening stock</button>}
-            {can('purchasing.orders', ['SUPER_ADMIN', 'ADMIN', 'CENTRAL_MANAGER', 'SUB_WAREHOUSE_MANAGER', 'STORE_MANAGER', 'INVENTORY'].includes(operator.role)) && supplierLocations.length > 0 && <button type="button" className={styles.ghostButton} disabled={!products.length} onClick={() => setIntakeMode('supplier')}>Receive from supplier</button>}
+            {can('purchasing.orders', ['SUPER_ADMIN', 'ADMIN', 'CENTRAL_MANAGER', 'SUB_WAREHOUSE_MANAGER', 'STORE_MANAGER', 'INVENTORY'].includes(operator.role)) && supplierLocations.length > 0 && <button type="button" className={styles.ghostButton} disabled={!products.length} onClick={() => setIntakeMode('supplier')}>New purchase</button>}
             {operator.role === 'SUPER_ADMIN' && <button type="button" onClick={() => openProductDialog()} className={styles.primaryButton}>
               <Icon name="plus" size={16} /> Add product
             </button>}
@@ -793,8 +811,7 @@ export default function ProductsPage() {
                     </div>
 
                     <div className={styles.priceCell}>
-                      <b>{formatPrice(product.price)}</b>{canSeeCost && product.purchasePrice !== undefined && <small>{product.acquisitionCost ? `Acquisition cost ${new Intl.NumberFormat('en-IN', { style: 'currency', currency: product.acquisitionCost.currency }).format(Number(product.acquisitionCost.unitCost))} · PO ${product.acquisitionCost.orderNumber}` : product.purchasePrice ? `Catalog cost ${formatPrice(product.purchasePrice)}` : 'Catalog cost unset'}</small>}
-                      <small>per {product.baseUnit}</small>
+                      {priceDetails(product)}
                     </div>
 
                     <div><span className={`${styles.pill} ${statusTone(product.status)}`}>{product.status === 'Negative' ? 'Negative' : product.status}</span></div>
@@ -805,7 +822,7 @@ export default function ProductsPage() {
                       <AdminActionMenu label={`More actions for ${product.sku}`}>
                         {['SUPER_ADMIN', 'ADMIN'].includes(operator.role) && <button type="button" onClick={() => { openProductDialog(product); }}><Icon name="package" size={14} /> Edit packaging and reorder level</button>}
                         {canEditPrices && <button type="button" onClick={() => {
-                          setEditingPackaging(null); setPriceTarget(product); setPriceInput(String(product.price)); setPriceReason('');
+                          setEditingPackaging(null); setPriceTarget(product); setPriceInput(product.manual ? String(product.price) : ''); setPriceReason('');
                           setProductSaveError(''); setAddProductModalOpen(true);
                         }}>Edit selling price</button>}
                         <button type="button" onClick={() => { openReplenish(); }}><Icon name="truck" size={14} /> Open restock tools</button>
@@ -837,7 +854,7 @@ export default function ProductsPage() {
                     <div className={styles.gridFigures}>
                       <div><small>On hand</small><b className={isNegative ? styles.negative : ''}><StockAmount value={product.totalUnits} unit={product.baseUnit} size={product.unitsPerCarton} /></b></div>
                       <div><small>In transit</small><b className={product.inTransit ? styles.transitText : ''}><StockAmount value={product.inTransit} unit={product.baseUnit} size={product.unitsPerCarton} /></b></div>
-                      <div><small>Price</small><b>{formatPrice(product.price)}</b>{canSeeCost && product.purchasePrice !== undefined && <small>{product.acquisitionCost ? `Acquisition cost ${new Intl.NumberFormat('en-IN', { style: 'currency', currency: product.acquisitionCost.currency }).format(Number(product.acquisitionCost.unitCost))} · PO ${product.acquisitionCost.orderNumber}` : product.purchasePrice ? `Catalog cost ${formatPrice(product.purchasePrice)}` : 'Catalog cost unset'}</small>}</div>
+                      {priceDetails(product)}
                     </div>
                     <div className={styles.gridHealth}><Gauge product={product} /></div>
                     <div className={styles.gridFoot}>
@@ -867,6 +884,7 @@ export default function ProductsPage() {
         </section>
       </div>
 
+      {costId && <CostPanel token={operator.token} id={costId} locationId={costLocation} close={()=>showCost('')} refresh={()=>setReloadKey(k=>k+1)}/>}
       {intakeMode && <StockIntake mode={intakeMode} apiBase={API_BASE} token={operator.token}
         locations={intakeMode === 'supplier' ? supplierLocations : stockLocations} initialLocation={selectedLocation} variants={products}
         onCancel={() => setIntakeMode(null)}
@@ -895,8 +913,10 @@ export default function ProductsPage() {
               {priceTarget ? <fieldset className={styles.productFormSection} disabled={savingProduct}>
                 <legend>Catalogue price</legend>
                 <label className={styles.formGroup}>Selling price per {priceTarget.baseUnit}
-                  <input className={styles.modalInput} type="number" min="0" max="9999999999.99" step="0.01" required value={priceInput} onChange={(event) => setPriceInput(event.target.value)} />
+                  <input className={styles.modalInput} type="number" min="0.01" max="9999999999.99" step="0.01" placeholder="Weekly average" value={priceInput} onChange={(event) => setPriceInput(event.target.value)} />
                 </label>
+                <small>Leave blank to use each SKU’s weekly average. A selling price applies to all variants.</small>
+                {priceInput && <button type="button" className="admin-secondary" onClick={()=>setPriceInput('')}>Use weekly average</button>}
                 <label className={styles.formGroup}>Reason for change
                   <input className={styles.modalInput} required minLength={3} maxLength={500} value={priceReason} onChange={(event) => setPriceReason(event.target.value)} />
                 </label>
@@ -948,8 +968,8 @@ export default function ProductsPage() {
                   </div>
                 </div>
                 {!editingPackaging && <div className={styles.formGroup}>
-                  <label htmlFor="product-selling-price">Price per {productUnit}{currency ? ` (${currency})` : ''} *</label>
-                  <input type="number" id="product-selling-price" inputMode="decimal" step="0.01" min="0" required
+                  <label htmlFor="product-selling-price">Selling price per {productUnit}{currency ? ` (${currency})` : ''} (optional)</label>
+                  <input type="number" id="product-selling-price" inputMode="decimal" step="0.01" min="0.01" placeholder="Weekly average"
                     value={newProdPrice} onChange={(e) => setNewProdPrice(e.target.value)} className={styles.modalInput} />
                 </div>}
                 {newProdHasCartons && <div className={styles.formRow}>

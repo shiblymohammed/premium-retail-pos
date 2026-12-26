@@ -1,5 +1,8 @@
 'use client';
 
+import { useAccess } from '@/lib/permissions';
+import {Preview,useCosts} from '../costing/costs';
+import {getStoredSession} from '@/lib/auth';
 import { stockQuantity } from '@/lib/stock-quantity';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, PackageCheck, Search } from 'lucide-react';
@@ -13,7 +16,7 @@ export type StockLocation = { id: string; name: string; type: string };
 export type StockVariant = { variantId: string; name: string; variant: string; sku: string; unitsPerCarton: number; baseUnit?: string };
 export type IntakeMode = 'opening' | 'supplier';
 
-type Line = { variantId: string; cartons: number; looseBaseUnits: number };
+type Line = { unitCost?:string; variantId: string; cartons: number; looseBaseUnits: number };
 
 export function StockIntake({ mode, apiBase, token, locations, initialLocation, variants, onCancel, onSaved, purchaseOrder }: {
   purchaseOrder?: Order;
@@ -27,9 +30,15 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
   onSaved: (message: string) => void;
 }) {
   const supplierReceipt = mode === 'supplier';
-  const title = supplierReceipt ? 'Receive from supplier' : 'Import opening stock';
+  const {can,loading}=useAccess(token);
+  const canPay=!loading && can('purchasing.payments',['SUPER_ADMIN','ADMIN'].includes(getStoredSession()?.user.role??''));
+  const [amountPaid,setPaid]=useState('');
+  const [paymentReference,setReference]=useState('');
   const [locationId, setLocationId] = useState(locations.find((location) => location.name === initialLocation)?.id ?? (locations.length === 1 ? locations[0].id : ''));
-  const [receiptMode, setReceiptMode] = useState<'linked' | 'direct'>('linked');
+  const {result:preview}=useCosts(supplierReceipt && locationId && getStoredSession()?.user.role==='SUPER_ADMIN'?token:'',locationId,0,'',true);
+  const [receiptMode, setReceiptMode] = useState<'linked' | 'direct'>(purchaseOrder?'linked':'direct');
+  const direct=supplierReceipt && receiptMode==='direct';
+  const title=direct?'Purchase & receive':supplierReceipt?'Receive goods':'Import opening stock';
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderQuery, setOrderQuery] = useState('');
   const [linkedOrder, setLinkedOrder] = useState<Order>();
@@ -53,6 +62,11 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
     unitsPerCarton: variant.product.unitsPerCarton ?? variants.find((item) => item.variantId === variantId)?.unitsPerCarton ?? 1,
     variant: '',
   })) : variants;
+  const cents=direct?lines.reduce((sum,line)=>{
+    const variant=variants.find(v=>v.variantId===line.variantId);
+    return sum+(line.cartons*(variant?.unitsPerCarton??1)+line.looseBaseUnits)*Math.round(Number(line.unitCost||0)*100);
+  },0):0;
+  const outstanding=cents-Math.round(Number(amountPaid)*100);
   const orderTerm = orderQuery.trim().toLowerCase();
   const matchingOrders = orders.filter((order) => outstandingLines(order).length
     && `${order.number} ${order.supplierName}`.toLowerCase().includes(orderTerm)).slice(0, 8);
@@ -105,6 +119,9 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
       setError('Select a location and enter a positive quantity for each product.');
       return;
     }
+    if(supplierReceipt&&!activeOrder&&converted.some(l=>!l.unitCost)){
+      setError('Enter each supplier price per base unit.'); return;
+    }
     const excess = activeOrder && converted.find((line) => line.quantityBaseUnits > (remaining.get(line.variantId) ?? 0));
     if (excess) {
       const item = intakeVariants.find((variant) => variant.variantId === excess.variantId);
@@ -116,8 +133,9 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
       locationId, notes: notes.trim() || undefined,
       ...(supplierReceipt ? {
         supplierName: supplierName.trim(), receiptNumber: receiptNumber.trim(),
+        ...(direct && canPay && Number(amountPaid)>0 && {amountPaid,paymentReference:paymentReference.trim()||undefined}),
         ...(activeOrder && { purchaseOrderId: activeOrder.id }),
-        lines: converted.map(({ variantId, cartons, looseBaseUnits }) => ({ variantId, cartons, looseBaseUnits })),
+        lines: converted.map(({ variantId, cartons, looseBaseUnits, unitCost }) => ({ variantId, cartons, looseBaseUnits, unitCost })),
       } : { lines: converted.map(({ variantId, quantityBaseUnits }) => ({ variantId, quantityBaseUnits })) }),
     });
     if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() };
@@ -146,7 +164,7 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
         <button type="button" className="admin-secondary" onClick={onCancel} disabled={saving}>Cancel</button>
         <button type="submit" form={formId} className="admin-primary"
           disabled={saving || !locationId || (requiresOrder && !activeOrder) || !lines.some((line) => line.cartons > 0 || line.looseBaseUnits > 0)}>
-          {saving ? 'Saving…' : supplierReceipt ? 'Record goods receipt' : 'Record stock'}
+          {saving ? 'Saving…' : direct ? 'Confirm purchase & receive' : supplierReceipt ? 'Record goods receipt' : 'Record stock'}
         </button>
       </>}>
       <form id={formId} onSubmit={save}>
@@ -160,14 +178,15 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
           {supplierReceipt && !purchaseOrder && <>
             <label className={styles.formGroup}>Delivery type
               <select className={styles.modalInput} value={receiptMode} onChange={(event) => {
+                setPaid(""); setReference("");
                 setReceiptMode(event.target.value === 'direct' ? 'direct' : 'linked');
                 setOrderQuery('');
                 setOrders([]);
                 setOrdersStatus('loading');
                 chooseOrder();
               }}>
+                <option value="direct">Purchase & receive immediately</option>
                 <option value="linked">Receive against a purchase order</option>
-                <option value="direct">Receive without a purchase order</option>
               </select>
             </label>
             {requiresOrder && locationId && (linkedOrder ? <div className={styles.intakeOrder}>
@@ -184,7 +203,7 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
                     onClick={() => chooseOrder(order)}>{order.number} · {order.supplierName}</button>) : <p>No matching purchase orders with items left to receive.</p>}
                 </div>}
             </>)}
-            {receiptMode === 'direct' && <p className={styles.intakeHint}>This delivery adds to stock without updating a purchase order or supplier balance.</p>}
+            {receiptMode === 'direct' && <p className={styles.intakeHint}>Creates the order and receipt together. Any unpaid balance stays with the supplier.</p>}
           </>}
           {supplierReceipt && (!requiresOrder || activeOrder) && <div className={styles.formRow}>
             <label className={styles.formGroup}>Supplier<input className={styles.modalInput} required readOnly={!!activeOrder} maxLength={200} value={supplierName} onChange={(event) => setSupplierName(event.target.value)} /></label>
@@ -225,9 +244,21 @@ export function StockIntake({ mode, apiBase, token, locations, initialLocation, 
               <label className={styles.formGroup}>{variant.unitsPerCarton > 1 ? 'Loose units' : 'Units'}
                 <input type="number" min="0" step="1" className={styles.modalInput} value={line.looseBaseUnits} onChange={(event) => setQuantity(line.variantId, 'looseBaseUnits', event.target.value)} />
               </label>
+              {supplierReceipt && <label className={styles.formGroup}>Cost / {variant.baseUnit||'unit'} {activeOrder?.currency??preview?.currency}
+                <input required type="number" className={styles.modalInput} min="0" step="0.01" max="9999999999.99" readOnly={!!activeOrder} value={activeOrder?.lines.find(l=>l.variantId===line.variantId)?.unitCost??line.unitCost??''} onChange={e=>{const unitCost=e.target.value;setLines(old=>old.map(item=>item.variantId===line.variantId?{...item,unitCost}:item))}}/>
+              </label>}
               {!activeOrder && <button type="button" className="admin-secondary" aria-label={`Remove ${variant.sku}`} onClick={() => setLines((current) => current.filter((item) => item.variantId !== line.variantId))}>Remove</button>}
+              {supplierReceipt && <Preview data={preview} id={line.variantId} quantity={line.cartons*variant.unitsPerCarton+line.looseBaseUnits} price={activeOrder?.lines.find(l=>l.variantId===line.variantId)?.unitCost??line.unitCost??''}/>}
             </fieldset>;
           })}
+          {direct && lines.length>0 && <section className={styles.purchaseSummary}>
+            <div>Total purchase<strong>{preview?.currency} {(cents/100).toFixed(2)}</strong></div>
+            <div>Outstanding balance<strong>{preview?.currency} {(outstanding/100).toFixed(2)}</strong></div>
+            {canPay && <>
+              <label className={styles.formGroup}>Amount paid<input className={styles.modalInput} type="number" min="0" max={cents/100} step="0.01" placeholder="0.00" value={amountPaid} onChange={e=>setPaid(e.target.value)}/></label>
+              <label className={styles.formGroup}>Payment reference<input className={styles.modalInput} disabled={!Number(amountPaid)} value={paymentReference} maxLength={100} placeholder="Optional" onChange={e=>setReference(e.target.value)}/></label>
+            </>}
+          </section>}
           <label className={styles.formGroup}>Notes (optional)
             <textarea rows={2} maxLength={500} className={styles.modalInput} value={notes} onChange={(event) => setNotes(event.target.value)} />
           </label>

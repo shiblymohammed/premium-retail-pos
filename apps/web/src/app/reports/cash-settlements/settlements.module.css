@@ -1,5 +1,5 @@
 .page { display: grid; gap: 20px; min-width: 0;  }
-.page header { display: grid; gap: 8px; }
+.page header { display: flex; align-items: center; gap: 8px; }
 .page header a { justify-self: start; color: var(--retail-accent-strong); }
 .page header :is(h1, p) { margin: 0; }
 .page p, .period small { color: var(--retail-muted); }

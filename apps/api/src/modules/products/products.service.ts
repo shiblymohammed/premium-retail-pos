@@ -1,3 +1,4 @@
+import {priceCatalogue} from '../inventory/pricing';
 import { can, PermissionOverrides } from '../../common/decorators/permission.decorator';
 import {
   BadRequestException,
@@ -57,7 +58,8 @@ export class ProductsService {
             reorderLevel: dto.reorderLevel ?? null,
             hasVariants: dto.hasVariants === true,
             categoryId: dto.categoryId,
-            sellingPrice: new Prisma.Decimal(dto.sellingPrice),
+            priceMode: dto.sellingPrice==null?'AVERAGE':'MANUAL',
+            sellingPrice: new Prisma.Decimal(dto.sellingPrice??0),
             purchasePrice: new Prisma.Decimal(dto.purchasePrice),
             variants: { create: variants },
           },
@@ -71,7 +73,7 @@ export class ProductsService {
               changedByUserId: actor.userId,
               fieldChanged: 'selling_price',
               oldValue: new Prisma.Decimal(0),
-              newValue: new Prisma.Decimal(dto.sellingPrice),
+              newValue: new Prisma.Decimal(dto.sellingPrice??0),
               reason,
             },
             {
@@ -111,6 +113,14 @@ export class ProductsService {
       include: productInclude,
       orderBy: { name: 'asc' },
     });
+  }
+
+  async pricedCatalogue(products:Awaited<ReturnType<ProductsService['findAll']>>,scope?:string[]){
+    return this.prisma.$transaction(async tx=>{
+      const companies=await tx.location.findMany({where:{isActive:true,...(scope && {id:{in:scope}})},select:{companyId:true},distinct:['companyId']});
+      if(companies.length!==1)return products.map(p=>({...p,sellingPrice:p.priceMode==='MANUAL'?p.sellingPrice:null}));
+      return priceCatalogue(tx,companies[0].companyId,products);
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:20000});
   }
 
   async latestAcquisitionCosts(variantIds: string[], locationIds?: string[]) {
@@ -245,8 +255,10 @@ export class ProductsService {
         const data: Prisma.ProductUpdateInput = {};
         const changes: Prisma.PriceChangeLogCreateManyInput[] = [];
         if (hasSellingPrice) {
-          const next = new Prisma.Decimal(dto.sellingPrice!);
-          if (!current.sellingPrice.equals(next)) {
+          const mode=dto.sellingPrice===null?'AVERAGE':'MANUAL';
+          const next = new Prisma.Decimal(dto.sellingPrice??0);
+          if (!current.sellingPrice.equals(next) || (current.priceMode??'MANUAL')!==mode) {
+            data.priceMode=mode;
             data.sellingPrice = next;
             changes.push({
               productId: id,
@@ -254,7 +266,7 @@ export class ProductsService {
               fieldChanged: 'selling_price',
               oldValue: current.sellingPrice,
               newValue: next,
-              reason,
+              reason: mode==='AVERAGE'?'Use weekly average · '+reason:reason,
             });
           }
         }

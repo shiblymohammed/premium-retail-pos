@@ -85,11 +85,12 @@ export class CreateProductDto {
   @MaxLength(100)
   categoryId?: string;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
+  @Min(0.01)
   @Max(9999999999.99)
-  sellingPrice: number;
+  sellingPrice?: number;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

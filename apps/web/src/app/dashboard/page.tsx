@@ -1,8 +1,7 @@
 'use client';
 import { useSessionRenewal, useLiveRefresh } from '@/lib/live-updates';
-import { AuditCharts } from "./audits-summary";
-import { DrawerSettings } from './operations';
 
+import { useCosts, valued, money } from '../costing/costs';
 import { InfoHint } from '@/components/ui/info-hint';
 import { ArrowRight, Boxes, Check, ChevronRight, Circle, Banknote, PackageSearch, ReceiptText, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
@@ -45,6 +44,9 @@ export default function DashboardPage() {
   useSessionRenewal(setSession);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const role = session?.user.role ?? '';
+  const {result:valuation}=useCosts(role==='SUPER_ADMIN'?session?.accessToken??'':'','',retry);
+  const priced=valuation?.rows.filter(valued)??[];
+  const awaiting=valuation?.rows.filter(r=>!valued(r)&&(r.needsOpening||r.units!==0)).length;
 
   useEffect(() => {
     setSession(getStoredSession());
@@ -142,7 +144,6 @@ export default function DashboardPage() {
       <div><h1>Operations overview</h1><p>Sales, stock and transfers across your authorized locations.</p></div>
       <Link href="/reports" className={styles.secondaryLink}>Open reports <ArrowRight size={15} aria-hidden="true" /></Link>
     </header>
-    {role === 'SUPER_ADMIN' && <><DrawerSettings token={session.accessToken} /><AuditCharts token={session.accessToken} /></>}
 
     {unavailable && <div className={styles.error} role="alert"><span>Some dashboard data is unavailable. Figures from connected sections are shown below.</span><button type="button" onClick={() => setRetry((attempt) => attempt + 1)}>Retry</button></div>}
     {mixedCurrencies && <div className={styles.panelMessage}><Link href="/reports?tab=sales">Choose a location in Sales reports to view totals in its currency.</Link></div>}
@@ -212,6 +213,11 @@ export default function DashboardPage() {
       </section>
       <article className={styles.panel}>
         <div className={styles.panelHead}><div><span className={styles.eyebrow}>INVENTORY</span><div className="heading-with-info"><h2>Stock by state</h2><InfoHint label="About stock states">Units are split by whether they are available, in transit, reserved for a transfer, or quarantined.</InfoHint></div><p>{data.stock ? `${data.stock.totals.variants} variants in scope` : data.stock === null ? 'Stock data unavailable' : 'Loading stock…'}</p></div><Link href="/products">Open inventory <ArrowRight size="1em" className="inline-icon" aria-hidden="true" /></Link></div>
+        {role==='SUPER_ADMIN' && <div className={styles.panelHead}>
+          <Link href="/reports?tab=valuation">Stock at cost <ArrowRight size={14}/></Link>
+          {valuation && <strong>{money(valuation.currency,priced.reduce((sum,r)=>sum+Number(r.average)*r.units,0))}</strong>}
+          {!!awaiting && <small>{awaiting} excluded · Review costs</small>}
+        </div>}
         <div className={styles.stockRows}>
           {([
             ['Available', states.available, 'available'],

@@ -15,8 +15,8 @@ import tradeStyles from './trade.module.css';
 type DraftLine = { item: StockVariant; quantity: string; unit: 'individual' | 'carton'; unitCost: string };
 const MAX_QUANTITY = 2147483647;
 const baseQuantity = (line: DraftLine) => Number(line.quantity) * (line.unit === 'carton' ? line.item.unitsPerCarton : 1);
-export function PurchaseOrders({ view, token, locationId, locationName, catalogue, canPay, canOrder, reload, onReceive }: {
-  view: 'orders' | 'payments'; token: string; locationId: string; locationName: string; catalogue: StockVariant[]; canPay: boolean; canOrder: boolean; reload: number; onReceive: (order: Order) => void;
+export function PurchaseOrders({ view, token, locationId, locationName, catalogue, canPay, canOrder, reload, onPurchase, onReceive }: {
+  view: 'orders' | 'payments'; token: string; locationId: string; locationName: string; catalogue: StockVariant[]; canPay: boolean; canOrder: boolean; reload: number; onPurchase:()=>void; onReceive: (order: Order) => void;
 }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [selected, setSelected] = useState('');
@@ -74,7 +74,8 @@ export function PurchaseOrders({ view, token, locationId, locationName, catalogu
 
   return <section className={styles.panel}>
     <header className={tradeStyles.sectionHeader}><h2>{showingPayments ? 'Supplier payments' : 'Purchase orders'}</h2>
-      {!showingPayments && canOrder && <button type="button" className="admin-primary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> New purchase order</button>}
+      {!showingPayments && canOrder && <button type="button" className="admin-primary" disabled={busy || !catalogue.length} onClick={onPurchase}><Plus size={16}/> New purchase</button>}
+      {!showingPayments && canOrder && <button type="button" className="admin-secondary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> Order for later</button>}
     </header>
     {error && (!createOpen || showingPayments) && <Feedback tone="error">{error}</Feedback>}
     {!showingPayments && createOpen && <AdminModal isOpen title="New purchase order" subtitle={locationName} maxWidth="720px"

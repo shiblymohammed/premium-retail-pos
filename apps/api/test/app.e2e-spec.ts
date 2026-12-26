@@ -372,4 +372,70 @@ describe('API runtime (e2e)', () => {
       }
     } finally { await db.$disconnect(); }
   }, 30000);
+  (isolated ? it : it.skip)('values supplier deliveries by week, protects costs and audits corrections', async () => {
+    const db = new PrismaClient();
+    const server = request(app.getHttpServer());
+    const password = randomUUID();
+    const passwordHash = await bcrypt.hash(password,4);
+    const login = async (role: Role) => {
+      const email=randomUUID()+'@example.test';
+      const user=await db.user.create({data:{email,passwordHash,role}});
+      const res=await server.post('/api/v1/auth/login').send({email,password}).expect(200);
+      return {user, token:res.body.data.accessToken};
+    };
+    try {
+      const {user,token}=await login(Role.SUPER_ADMIN);
+      const cashier=await login(Role.CASHIER);
+      const company=await db.company.create({data:{name:'Demo',requireCheckoutDrawer:false,invoicePrefix:randomUUID().slice(0,8),currency:'USD'}});
+      const site=await db.location.create({data:{name:'Demo warehouse',companyId:company.id,type:'MAIN_WAREHOUSE'}});
+      const product=await db.product.create({data:{name:'Rice',baseUnit:'packet',unitsPerCarton:10,purchasePrice:0,sellingPrice:15,variants:{create:{sku:randomUUID(),name:'Default'}}},include:{variants:true}});
+      const variantId=product.variants[0].id;
+      const url='/api/v1/costing?locationId='+site.id+'&variantId='+variantId;
+      const get=async()=> (await server.get(url).auth(token,{type:'bearer'}).expect(200)).body.data.rows[0];
+      await server.get(url).auth(cashier.token,{type:'bearer'}).expect(403);
+      const movement={actorId:user.id,variantId,locationId:site.id};
+      await db.inventoryMovement.create({data:{...movement,type:'OPENING_STOCK',quantityBaseUnits:100}});
+      expect((await get()).average).toBeNull();
+      const price=async()=>{
+        const products=(await server.get('/api/v1/products?locationId='+site.id).auth(token,{type:'bearer'}).expect(200)).body.data;
+        return products.find((p:any)=>p.id===product.id).variants[0].checkoutPrice;
+      };
+      expect(await price()).toBe('15');
+      const revise=(kind:string,amount:string,lineId?:string)=>server.post('/api/v1/costing/revisions').auth(token,{type:'bearer'}).send({companyId:company.id,variantId,amount,kind,lineId,reason:'Invoice verified'});
+      await revise('opening','8').expect(201);
+      const receipt=(key:string,unitCost?:string,amountPaid='3000')=>server.post('/api/v1/receiving/receipts').auth(token,{type:'bearer'}).set('Idempotency-Key',key).send({locationId:site.id,supplierName:'Supplier',receiptNumber:key,amountPaid,paymentReference:"BANK-1",lines:[{variantId,cartons:50,unitCost}]});
+      const key=randomUUID();
+      await receipt(key).expect(400);
+      await receipt(key,'10','5001').expect(400);
+      await receipt(key,'10').expect(201);
+      await receipt(key,'10').expect(201);
+      await db.inventoryMovement.create({data:{...movement,type:'SALE',quantityBaseUnits:-200}});
+      const immediate=await db.purchaseOrder.findFirstOrThrow({where:{locationId:site.id,number:key.toUpperCase()},include:{payments:true}});
+      expect(immediate.payments).toHaveLength(1);
+      expect(Number(immediate.payments[0].amount)).toBe(3000);
+      const order=await db.purchaseOrder.create({data:{number:randomUUID(),supplierName:'Other',actorId:user.id,currency:'USD',locationId:site.id,lines:{create:{variantId,quantity:500,unitCost:12}}}});
+      await server.post('/api/v1/receiving/receipts').auth(token,{type:'bearer'}).set('Idempotency-Key',randomUUID()).send({purchaseOrderId:order.id,locationId:site.id,supplierName:'Other',receiptNumber:randomUUID(),lines:[{variantId,cartons:20}]}).expect(201);
+      const row=await get();
+      expect(row).toMatchObject({average:'10.25',units:600,current:{quantity:800,value:'8200',salesCost:'2050.00'}});
+      expect(await price()).toBe('10.25');
+      const store=await db.location.create({data:{name:'Store',type:'RETAIL_STORE',companyId:company.id}});
+      await db.inventoryMovement.createMany({data:[
+        {...movement,type:'TRANSFER_DISPATCH',quantityBaseUnits:-10},
+        {...movement,locationId:store.id,type:'TRANSFER_RECEIPT',quantityBaseUnits:10}
+      ]});
+      const cart={locationId:store.id,lines:[{variantId,quantity:1,enteredUnit:'BASE_UNIT'}]};
+      const quote=async()=>Number((await server.post('/api/v1/sales/quote').auth(token,{type:'bearer'}).send(cart).expect(201)).body.data.grossTotal);
+      expect(await quote()).toBe(10.25);
+      const change=(sellingPrice:number|null)=>server.patch('/api/v1/products/'+product.id+'/prices').auth(token,{type:'bearer'}).send({sellingPrice,reason:'Verified pricing'}).expect(200);
+      await change(15);
+      expect(await quote()).toBe(15);
+      expect(await price()).toBe('15');
+      await change(null);
+      expect(await quote()).toBe(10.25);
+      await server.post('/api/v1/sales').auth(token,{type:'bearer'}).set('Idempotency-Key',randomUUID()).send({...cart,paymentMethod:'CASH',paymentAmount:10.25,cashTenderedAmount:11}).expect(201);
+      await revise('receipt','11',row.receipts[1].id).expect(201);
+      expect((await get()).average).toBe('10');
+      expect(await price()).toBe('10');
+    }finally{await db.$disconnect()}
+  },20000);
 });

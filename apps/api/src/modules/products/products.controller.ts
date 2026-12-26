@@ -44,15 +44,19 @@ export class ProductsController {
     @Query('categoryId') categoryId?: string,
     @Query('isActive') activeQuery?: string,
     @CurrentUser() actor?: RequestUser,
+    @Query('locationId') locationId?: string,
   ) {
     if (activeQuery !== undefined && activeQuery !== 'true' && activeQuery !== 'false') {
       throw new BadRequestException('isActive must be true or false');
     }
-    const products = await this.productsService.findAll({
+    const catalogue = await this.productsService.findAll({
       search,
       categoryId,
       isActive: activeQuery === undefined ? undefined : activeQuery === 'true',
     });
+    const scope=actor?.role===Role.SUPER_ADMIN?undefined:actor?.locationIds??[];
+    if(locationId && scope && !scope.includes(locationId)) throw new BadRequestException('Choose an assigned location');
+    const products=await this.productsService.pricedCatalogue(catalogue,locationId?[locationId]:scope);
     if (actor && can(actor, 'products.cost', actor.role === Role.ADMIN || actor.role === Role.INVENTORY)) {
       const costs = await this.productsService.latestAcquisitionCosts(
         products.flatMap((product) => product.variants.map((variant) => variant.id)),

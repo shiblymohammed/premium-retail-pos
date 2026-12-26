@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getStoredSession } from '@/lib/auth';
 import { PillDropdown } from '@/components/ui/pill-dropdown';
 import styles from './reports.module.css';
+import { ValuationReport,exportCosts,type Valuation } from '../costing/costs';
 import { Settlements, settlementFields, type Settlement } from './cash-settlements/settlements';
 import { EXTRA_REPORTS, toReportTable } from './report-data';
 import { Icon, formatMoney, formatCompactMoney, formatDay, type SalesSummary, type SalesDetails, type StockReport, type TableData } from './report-ui';
@@ -49,6 +50,7 @@ type Notifications = {
 };
 
 type ReportKind =
+  | 'valuation'
   | 'cashSettlements'
   | 'overview'
   | 'sales'
@@ -69,6 +71,7 @@ const SHARE_COLORS = ['#3e64a0', '#7f9cc9', '#c3d2e8', '#dce5f2'];
 
 const REPORT_TABS: Array<{ key: ReportKind; label: string }> = [
   { key: 'overview', label: 'Overview' },
+  { key: 'valuation', label: 'Inventory valuation' },
   { key: 'cashSettlements', label: 'Cash settlements' },
   { key: 'sales', label: 'Sales' },
   { key: 'salesDetails', label: 'Invoices' },
@@ -87,7 +90,7 @@ const REPORT_GROUPS: Array<{ label: string; keys: ReportKind[] }> = [
   { label: 'Overview', keys: ['overview'] },
   { label: 'Sales', keys: ['sales', 'salesDetails', 'cancellations', 'itemDeletions'] },
   { label: 'Cash settlements', keys: ['cashSettlements'] },
-  { label: 'Inventory', keys: ['stock', 'productPerformance', 'lowStock', 'ledger', 'priceChanges'] },
+  { label: 'Inventory', keys: ['stock', 'valuation', 'productPerformance', 'lowStock', 'ledger', 'priceChanges'] },
   { label: 'Operations', keys: ['transferDiscrepancies', 'auditVariances'] },
 ];
 
@@ -110,6 +113,7 @@ export default function ReportsPage() {
   useSessionRenewal(session=>setToken(session.accessToken));
   const [liveRevision,setLiveRevision]=useState(0);
   useLiveRefresh(['stock','transfers','audits','drawer'],()=>setLiveRevision(n=>n+1));
+  const [valuation,setValuation]=useState<Valuation>();
   const [reportRetry, setReportRetry] = useState(0);
   const [invoicePage, setInvoicePage] = useState(1);
   const [productOrder, setProductOrder] = useState<'top' | 'slow' | 'unsold'>('top');
@@ -240,6 +244,7 @@ export default function ReportsPage() {
     || can('transfers.receive', reportRole || role === 'CASHIER' || role === 'STAFF')
     || can('transfers.approve', reportRole) || can('transfers.dispatch', reportRole);
   const visibleReportTabs = REPORT_TABS.filter((tab) => {
+    if(tab.key==='valuation') return role==='SUPER_ADMIN'||can('products.cost',false);
     if (tab.key === 'cashSettlements') return can('cash.reports', ['SUPER_ADMIN','ADMIN','STORE_MANAGER'].includes(role));
     if (tab.key === 'overview') return canReadSales && canReadStock;
     if (tab.key === 'priceChanges') return can('products.prices', canConsolidate);
@@ -280,7 +285,7 @@ export default function ReportsPage() {
     !scopedLocations.length ? 'No authorized locations are available for reporting.' :
     needsCurrency && currencies.length !== 1 ? 'Choose a location to report sales in its currency.' :
     timezones.size > 1 ? 'Choose a location to use its company’s reporting time zone.' :
-    !from || !to || from > to ? 'Choose a valid reporting period.' : '';
+    report!=='valuation' && (!from || !to || from > to) ? 'Choose a valid reporting period.' : '';
   const reportKey = JSON.stringify([report, locationId, from, to, timezone, report === 'salesDetails' ? invoicePage : 1, reportRetry]);
   const loaded = canReadReport && locationState === 'ready' && !scopeError && reportResult.key === reportKey && !reportResult.error;
   const failure = reportResult.key === reportKey ? reportResult.error : '';
@@ -290,11 +295,14 @@ export default function ReportsPage() {
   useEffect(() => {
     if (!token || locationState !== 'ready' || scopeError || accessLoading || !canReadReport) return;
     const controller = new AbortController();
-    const params = reportParams(from, to, locationId, timezone);
+    const params = report==='valuation'?new URLSearchParams():reportParams(from, to, locationId, timezone);
     const read = <T,>(route: string) => requestData<T>(`/reports/${route}?${params}`, token, controller.signal);
 
     async function loadReport() {
-      if (report === 'cashSettlements') {
+      if(report==='valuation'){
+        const data=await requestData<Valuation>('/costing?locationId='+encodeURIComponent(locationId),token,controller.signal);
+        if(!controller.signal.aborted)setValuation(data);
+      }else if (report === 'cashSettlements') {
         params.set('from',from);
         params.set('to',to);
         const drawers=await read<Settlement[]>('cash-settlements');
@@ -391,6 +399,9 @@ export default function ReportsPage() {
     } else if (report === 'stock') {
       headers = ['Location', 'SKU', 'Product', 'Variant', 'Available', 'Base Unit', 'Cartons', 'Loose', 'In-Transit', 'Reserved', 'Quarantined'];
       rows = (stock?.rows ?? []).map(r => [r.locationName, r.sku, r.productName, r.variantName, r.available, r.baseUnit, r.cartons ?? 0, r.looseBaseUnits, r.inTransit, r.reserved, r.quarantined]);
+    } else if(report==='valuation'&&valuation){
+      headers=['Location','SKU','Product','Quantity','Unit','Currency','Average cost','Stock at cost','Checkout price','Margin'];
+      return {headers, rows:exportCosts(valuation,query)};
     } else if (report==='cashSettlements') {
       headers=['Store','Operator','Closed at (UTC)','Currency','Reporting period','System amount','Expected cash','Counted cash','Cash variance','Net deposit','Expected card','Counted card','Card variance','Float returned'];
       rows=settlements.map(settlementFields);
@@ -425,9 +436,9 @@ export default function ReportsPage() {
         ? await requestData<SalesDetails['rows']>(`/reports/sales-details/export?${reportParams(from, to, locationId, timezone)}`, token, new AbortController().signal)
         : undefined;
       const { headers, rows } = getExportData(invoiceRows, format === 'CSV');
-      const filename = `Premium-Retail-Report-${report}-${from}-to-${to}.csv`;
+      const filename = report==='valuation'?`Inventory-valuation-${valuation?.week}.csv`:`Premium-Retail-Report-${report}-${from}-to-${to}.csv`;
       if (format === 'PDF') {
-        const title = report === 'overview' ? 'Store performance overview' : reportLabel;
+        const title = report === 'overview' ? 'Store performance overview' : report==='valuation'?'Inventory valuation · Week of '+valuation?.week:reportLabel;
         downloadPdf(title, usesSalesCutoff ? `${scopeName} · ${SALES_CUTOFF_LABEL}` : `${rows.length} records · ${scopeName}`, headers, rows, filename);
       } else downloadCsv(headers, rows, filename);
       setNotice(`Exported ${rows.length} records to ${format}.`);
@@ -536,7 +547,7 @@ export default function ReportsPage() {
           ))}
         </div>
         <div className={styles.filters}>
-          <PillDropdown<RangePreset>
+          {report!=='valuation' && <PillDropdown<RangePreset>
             value={rangePreset}
             heading="Reporting period"
             ariaLabel="Reporting period"
@@ -557,7 +568,7 @@ export default function ReportsPage() {
                 <label>To<input type="date" value={to} min={from} onChange={(e) => { setRangePreset('custom'); setTo(e.target.value); setInvoicePage(1); }} /></label>
               </div>
             }
-          />
+          />}
           <PillDropdown<string>
             value={locationId || 'all'}
             heading="Location boundary"
@@ -625,6 +636,7 @@ export default function ReportsPage() {
         Extend the end date to include later changes to those invoices.
       </p>}
 
+      {loaded && report==='valuation' && valuation && <ValuationReport data={valuation} query={query} admin={role==='SUPER_ADMIN'} token={token} locationId={locationId} refresh={()=>setLiveRevision(n=>n+1)}/>}
       {loaded && report==='cashSettlements' && <Settlements rows={settlements.filter(r=>matches(...settlementFields(r)))}/>}
       {/* ---------- OVERVIEW ---------- */}
       {loaded && report === 'overview' && (
@@ -797,7 +809,7 @@ export default function ReportsPage() {
         </div>}
       </>}
       {loaded && report === 'stock' && stock && <StockView stock={stock} matches={matches} />}
-      {loaded && !['overview', 'sales', 'salesDetails', 'stock','cashSettlements'].includes(report) && tableData && <Card title={tableData.title} subtitle={report === 'productPerformance' ? 'Net units and sales for the period. Available stock is current.' : tableData.description}
+      {loaded && !['overview', 'sales', 'salesDetails', 'stock','valuation','cashSettlements'].includes(report) && tableData && <Card title={tableData.title} subtitle={report === 'productPerformance' ? 'Net units and sales for the period. Available stock is current.' : tableData.description}
         action={report === 'productPerformance' ? <PillDropdown
           value={productOrder} onChange={setProductOrder} ariaLabel="Rank products" heading="Rank products"
           options={[{ value: 'top', label: 'Most sold' }, { value: 'slow', label: 'Fewest sold' }, { value: 'unsold', label: 'In stock with no net sales' }]}
