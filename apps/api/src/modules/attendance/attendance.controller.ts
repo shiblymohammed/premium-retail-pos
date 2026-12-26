@@ -70,6 +70,12 @@ export class AttendanceController {
     return { message: 'Attendance punch corrected', data: await this.attendance.correctPunch(attendanceId, dto.punchTimestamp, dto.reason, actor) };
   }
 
+  @Get('locations/:locationId/employees/:employeeId/overview')
+  @UseGuards(LocationScopeGuard)
+  async overview(@Param('locationId') locationId:string,@Param('employeeId') employeeId:string,@CurrentUser() actor:RequestUser){
+    return {data:await this.attendance.overview(locationId,employeeId,actor)};
+  }
+
   @Get('locations/:locationId/reports')
   @UseGuards(LocationScopeGuard)
   async report(@Param('locationId') locationId: string, @Query('period') period: string, @Query('date') date: string | undefined, @CurrentUser() actor: RequestUser) {

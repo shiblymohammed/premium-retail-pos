@@ -1,4 +1,4 @@
-import {PaySettings,RunInput,Approval,LeaveInput,Decision,Schedule} from './pay-cycle';
+import {Period,PaySettings,RunInput,Approval,LeaveInput,Decision,Schedule} from './pay-cycle';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -70,6 +70,21 @@ export class StaffRecordsController {
   async request(@CurrentUser() a:RequestUser,@Body() body:LeaveInput){return {data:await this.staff.leave(a,false,body)};}
   @Post('leave/:leaveId/decision')
   async decide(@CurrentUser() a:RequestUser,@Param('leaveId') id:string,@Body() body:Decision){return {data:await this.staff.leave(a,true,undefined,{id,status:body.status})};}
+
+  @Get(':id/overview')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async overview(@CurrentUser() actor:RequestUser,@Param('id') id:string,
+    @Query('from') from?:string, @Query('to') to?:string){
+    return {data:await this.staff.overview(id,actor,from,to)};
+  }
+
+  @Post(':id/hours')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async hours(@CurrentUser() a:RequestUser,@Param('id') id:string,@Body() body:Period){
+    return {data:await this.staff.hours(id,a,body)};
+  }
 
   @Get(':id/cycle')
   @Roles(Role.SUPER_ADMIN,Role.ADMIN)

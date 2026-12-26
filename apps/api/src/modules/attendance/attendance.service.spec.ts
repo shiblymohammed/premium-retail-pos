@@ -203,6 +203,22 @@ describe('AttendanceService basic daily punches', () => {
     expect(tx.auditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'ATTENDANCE_PUNCH_CORRECTED', reason: 'Manager approved correction' }) }));
   });
 
+  it('limits the rolling overview to one employee and 182 local dates', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-25T20:00:00Z'));
+    const findMany = jest.fn().mockResolvedValue([{ ...employee, duties: [{workDate:new Date('2026-09-01')}], attendances:[] }]);
+    const prisma = { location: {findUniqueOrThrow: jest.fn().mockResolvedValue(employee.location)}, employee: {findMany} };
+    const service = new AttendanceService(prisma as any);
+    await expect(service.overview(employee.locationId, employee.id, {...actor,role:Role.STORE_MANAGER})).rejects.toThrow(ForbiddenException);
+    expect(findMany).not.toHaveBeenCalled();
+    const result = await service.overview(employee.locationId,employee.id,actor);
+    expect(result.today).toBe('2026-12-26');
+    expect(result.entries[0]).toMatchObject({date:'2026-09-01',missed:true});
+    const query = findMany.mock.calls[0][0];
+    expect(query.where).toEqual({id:employee.id,locationId:employee.locationId});
+    const {gte,lte} = query.select.duties.where.workDate;
+    expect((+lte - +gte)/86400000).toBe(181);
+  });
+
   it('builds a local-date report with late and worked-time totals', async () => {
     const clockIn = new Date('2026-11-15T03:30:00.000Z');
     const clockOut = new Date('2026-11-15T12:30:00.000Z');

@@ -429,6 +429,12 @@ export class AttendanceService {
     });
   }
 
+  async overview(locationId:string, employeeId:string, actor:RequestUser) {
+    this.assertManager(actor);
+    this.assertLocationScope(locationId, actor);
+    return employeeOverview(this.prisma, locationId, employeeId);
+  }
+
   async getReport(locationId: string, period: string, requestedDate: string | undefined, actor: RequestUser) {
     this.assertManager(actor);
     this.assertLocationScope(locationId, actor);
@@ -438,44 +444,7 @@ export class AttendanceService {
     const timezone = location.company.timezone;
     const anchorDate = requestedDate ?? localDateKey(new Date(), timezone);
     const range = reportRange(period as 'daily' | 'weekly' | 'monthly', anchorDate, timezone);
-    const throughFollowingDay = localDayRange(range.end, timezone).end;
-    const employees = await this.prisma.employee.findMany({
-      where: { locationId, isActive: true, user: { isActive: true } },
-      select: {
-        id: true, employeeCode: true, firstName: true, lastName: true,
-        leaveDays:{where:{locationId,status:{in:['PAID','UNPAID']},day:{ gte: new Date(range.startDate), lte: new Date(range.endDate) }},select:{day:true}},
-        duties: { where: { locationId, workDate: { gte: new Date(range.startDate), lte: new Date(range.endDate) } }, select: { workDate: true } },
-        attendances: {
-          where: { locationId, punchTimestamp: { gte: range.start, lt: throughFollowingDay } },
-          select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields },
-          orderBy: { punchTimestamp: 'asc' },
-        },
-      },
-      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
-    });
-    const today = localDateKey(new Date(), timezone);
-    const employeeReports = employees.map((employee) => {
-      const byDate = attendanceByShiftDate(employee.attendances, timezone);
-      const duties = new Set(employee.duties.map(({ workDate }) => localDateKey(workDate, 'UTC')));
-      const leave=new Set((employee.leaveDays??[]).map(l=>localDateKey(l.day,'UTC')));
-      const dates = new Set([...byDate.keys(), ...duties,...leave]);
-      const entries = [...dates].filter(date => date >= range.startDate && date <= range.endDate).sort().map(date => {
-        const punches = byDate.get(date) ?? [];
-        const { clockIn, clockOut, ...metrics } = attendanceDay(punches);
-        return { date, scheduled: duties.has(date), leave:leave.has(date)&&!clockIn, missed: !leave.has(date) && duties.has(date) && date < today && !clockIn, clockInAt: clockIn?.punchTimestamp ?? null, clockOutAt: clockOut?.punchTimestamp ?? null, isLate: clockIn?.isLate ?? false, targetStartTime: clockIn?.targetStartTime ?? null, ...metrics };
-      });
-      const presentDays = entries.filter((entry) => entry.clockInAt).length;
-      const completedDays = entries.filter((entry) => entry.clockInAt && entry.clockOutAt).length;
-      const lateDays = entries.filter((entry) => entry.isLate).length;
-      const workMinutes = entries.reduce((sum, entry) => sum + entry.workMinutes, 0);
-      return {
-        employee: { id: employee.id, name: `${employee.firstName} ${employee.lastName}`, employeeCode: employee.employeeCode },
-        presentDays, completedDays, lateDays, workMinutes,
-        earlyDays: entries.filter((entry) => entry.earlyMinutes > 0).length,
-        breakMinutes: entries.reduce((sum, entry) => sum + entry.breakMinutes, 0),
-        overtimeMinutes: entries.reduce((sum, entry) => sum + entry.overtimeMinutes, 0), entries,
-      };
-    });
+    const employeeReports = await attendanceReports(this.prisma,locationId,timezone,range);
     return {
       location: { id: location.id, name: location.name },
       period,
@@ -483,7 +452,7 @@ export class AttendanceService {
       endDate: range.endDate,
       timezone,
       summary: {
-        activeEmployees: employees.length,
+        activeEmployees: employeeReports.length,
         employeesPresent: employeeReports.filter((row) => row.presentDays > 0).length,
         presentDays: employeeReports.reduce((sum, row) => sum + row.presentDays, 0),
         completedDays: employeeReports.reduce((sum, row) => sum + row.completedDays, 0),
@@ -593,4 +562,69 @@ function isAfterLocalTarget(timestamp: Date, target: string, timezone: string) {
   const actualSeconds = Number(values.hour) * 3600 + Number(values.minute) * 60 + Number(values.second);
   const [targetHour, targetMinute] = target.split(':').map(Number);
   return actualSeconds > targetHour * 3600 + targetMinute * 60;
+}
+
+export async function employeeOverview(prisma:PrismaService, locationId:string, employeeId:string, period?:{from:string;to:string}) {
+  const location = await prisma.location.findUniqueOrThrow({where:{id:locationId},
+    select:{name:true,attendanceStartTime:true,company:{select:{timezone:true}}}});
+  const timezone=location.company.timezone;
+  const today=localDateKey(new Date(),timezone);
+  const first=new Date(today);
+  first.setUTCDate(first.getUTCDate()-181);
+  const startDate=first.toISOString().slice(0,10);
+  const [report]=await attendanceReports(prisma,locationId,timezone,{
+    ...reportRange('daily',today,timezone),startDate,start:reportRange('daily',startDate,timezone).start,
+  },employeeId);
+  if(!report) throw new NotFoundException('Employee not found at this location');
+  // Older pay periods must not widen the six-month query across years of attendance.
+  if(period && period.from<startDate){
+    const [older]=await attendanceReports(prisma,locationId,timezone,{
+      ...reportRange('daily',period.to,timezone),startDate:period.from,
+      start:reportRange('daily',period.from,timezone).start
+    },employeeId);
+    report.entries=[...older.entries.filter(e=>e.date<startDate),...report.entries];
+  }
+  return {...report, period, today, timezone, location:location.name, targetStartTime:location.attendanceStartTime};
+}
+
+async function attendanceReports(prisma:PrismaService, locationId:string, timezone:string, range:ReturnType<typeof reportRange>, employeeId?:string) {
+    const throughFollowingDay = localDayRange(range.end, timezone).end;
+    const employees = await prisma.employee.findMany({
+      where: employeeId ? { locationId, id: employeeId } : { locationId, isActive: true, user: { isActive: true } },
+      select: {
+        id: true, employeeCode: true, firstName: true, lastName: true,
+        leaveDays:{where:{locationId,status:{in:['PAID','UNPAID']},day:{ gte: new Date(range.startDate), lte: new Date(range.endDate) }},select:{day:true}},
+        duties: { where: { locationId, workDate: { gte: new Date(range.startDate), lte: new Date(range.endDate) } }, select: { workDate: true } },
+        attendances: {
+          where: { locationId, punchTimestamp: { gte: range.start, lt: throughFollowingDay } },
+          select: { id: true, punchType: true, punchTimestamp: true, isLate: true, targetStartTime: true, ...shiftFields },
+          orderBy: { punchTimestamp: 'asc' },
+        },
+      },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+    const today = localDateKey(new Date(), timezone);
+    const employeeReports = employees.map((employee) => {
+      const byDate = attendanceByShiftDate(employee.attendances, timezone);
+      const duties = new Set(employee.duties.map(({ workDate }) => localDateKey(workDate, 'UTC')));
+      const leave=new Set((employee.leaveDays??[]).map(l=>localDateKey(l.day,'UTC')));
+      const dates = new Set([...byDate.keys(), ...duties,...leave]);
+      const entries = [...dates].filter(date => date >= range.startDate && date <= range.endDate).sort().map(date => {
+        const punches = byDate.get(date) ?? [];
+        const { clockIn, clockOut, ...metrics } = attendanceDay(punches);
+        return { date, scheduled: duties.has(date), leave:leave.has(date)&&!clockIn, missed: !leave.has(date) && duties.has(date) && date < today && !clockIn, clockInAt: clockIn?.punchTimestamp ?? null, clockOutAt: clockOut?.punchTimestamp ?? null, isLate: clockIn?.isLate ?? false, targetStartTime: clockIn?.targetStartTime ?? null, ...metrics };
+      });
+      const presentDays = entries.filter((entry) => entry.clockInAt).length;
+      const completedDays = entries.filter((entry) => entry.clockInAt && entry.clockOutAt).length;
+      const lateDays = entries.filter((entry) => entry.isLate).length;
+      const workMinutes = entries.reduce((sum, entry) => sum + entry.workMinutes, 0);
+      return {
+        employee: { id: employee.id, name: `${employee.firstName} ${employee.lastName}`, employeeCode: employee.employeeCode },
+        presentDays, completedDays, lateDays, workMinutes,
+        earlyDays: entries.filter((entry) => entry.earlyMinutes > 0).length,
+        breakMinutes: entries.reduce((sum, entry) => sum + entry.breakMinutes, 0),
+        overtimeMinutes: entries.reduce((sum, entry) => sum + entry.overtimeMinutes, 0), entries,
+      };
+    });
+    return employeeReports;
 }

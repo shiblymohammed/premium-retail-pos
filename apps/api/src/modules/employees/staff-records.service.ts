@@ -1,12 +1,12 @@
 import {isDeepStrictEqual} from 'node:util';
-import { calculate, dates, defaults, overlaps, PaySettings, RunInput, Approval, Schedule, LeaveInput } from './pay-cycle';
+import { dayReview, Period, calculate, dates, defaults, overlaps, PaySettings, RunInput, Approval, Schedule, LeaveInput } from './pay-cycle';
 import { PERMISSIONS, can } from '../../common/decorators/permission.decorator';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import type { RequestUser } from '../../common/decorators/current-user.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
-import { attendanceByShiftDate, attendanceDay } from '../attendance/attendance.service';
+import { employeeOverview, attendanceByShiftDate, attendanceDay } from '../attendance/attendance.service';
 import type { CreateUserWithEmployeeDto } from '../users/dto/create-user-with-employee.dto';
 import { UsersService, roleDefaults } from '../users/users.service';
 import type { UpdateEmployeeDto } from './dto';
@@ -71,6 +71,25 @@ function checkPayrollRevision(basis: Prisma.JsonValue, expected: string | null |
 export class StaffRecordsService {
   constructor(private readonly prisma: PrismaService, private readonly users: UsersService) {}
 
+  async overview(id:string,actor:RequestUser,from?:string,to?:string){
+    this.checkPayrollAccess(actor);
+    const staff=await this.employee(id,actor);
+    if(from===undefined && to===undefined) return employeeOverview(this.prisma,staff.locationId,id);
+    if(typeof from!=='string'||typeof to!=='string') throw new BadRequestException('Choose both dates');
+    dates(from,to);
+    if(to>=localDay(new Date(),staff.location.company.timezone)) throw new BadRequestException('Select completed days only');
+    return employeeOverview(this.prisma,staff.locationId,id,{from,to});
+  }
+
+  async hours(id:string,actor:RequestUser,period:Period){
+    this.checkPayrollAccess(actor);
+    const staff=await this.employee(id,actor);
+    const timezone=staff.location.company.timezone;
+    if(period.to>=localDay(new Date(),timezone)) throw new BadRequestException('Select completed days only');
+    const setup=await this.prisma.paySetup.findUnique({where:{employeeId:id}});
+    return dayReview(this.prisma,id,staff.locationId,timezone,period,(setup?.settings??defaults) as unknown as PaySettings);
+  }
+
   async cycle(id:string,actor:RequestUser,change?:PaySettings|RunInput|Approval){
     this.checkPayrollAccess(actor);
     const staff=await this.employee(id,actor);
@@ -80,7 +99,7 @@ export class StaffRecordsService {
       if(!lock.length) throw new ConflictException('Employee moved');
       const config=await tx.paySetup.findUnique({where:{employeeId:id}});
       const settings=(config?.settings??defaults) as unknown as PaySettings;
-      type Draft={input:RunInput;revision:string;result:Awaited<ReturnType<typeof calculate>>;settings:PaySettings;currency:string};
+      type Draft={reviewedBy?:string;input:RunInput;revision:string;result:Awaited<ReturnType<typeof calculate>>;settings:PaySettings;currency:string};
       const draft=config?.draft as unknown as Draft|null;
       if(!change) return {settings,draft,today:localDay(new Date(),timezone)};
       if('mode' in change){
@@ -96,7 +115,7 @@ export class StaffRecordsService {
       if(input.from<staff.hireDate.toISOString().slice(0,10)) throw new BadRequestException('Start the pay period on or after the joining date');
       const result=await calculate(tx,id,staff.locationId,timezone,input,settings,localDay);
       if('from' in change){
-        const next={revision:randomUUID(),input:{...input},settings:{...settings},currency,result};
+        const next={reviewedBy:actor.userId,revision:randomUUID(),input:{...input,choices:input.choices?.map(c=>({...c}))??[]},settings:{...settings},currency,result};
         await tx.paySetup.update({where:{employeeId:id},data:{draft:next}});
         return next;
       }
@@ -118,8 +137,8 @@ export class StaffRecordsService {
       // Only the earned portion of the bank transfer offsets wages. The rest is a separate loan entry.
       const record=await tx.payrollRecord.create({data:{employeeId:id,period:input.from+' – '+input.to,base:result.base,
         bonus:input.bonus,allowances:input.allowances,deductions:new Prisma.Decimal(input.account).sub(extra),advanceRecovery:result.recovery,net:Prisma.Decimal.max(0,result.net),
-        currency,createdById:actor.userId,attendanceBasis:{...result,settings:{...settings},input:{...input},revision:draft.revision,
-          approvedAt:new Date().toISOString(),addedLoan,overpayment:extra.toFixed(2)}}});
+        currency,createdById:actor.userId,attendanceBasis:{...result,settings:{...settings},input:{...input,choices:input.choices?.map(c=>({...c}))??[]},revision:draft.revision,
+          reviewedBy:draft.reviewedBy??actor.userId,approvedAt:new Date().toISOString(),addedLoan,overpayment:extra.toFixed(2)}}});
       for(const a of result.allocations){
         if(!+a.amount) continue;
         const data={loanId:a.id,payrollId:record.id,isPayrollDeduction:true,amount:a.amount,status:'CONFIRMED' as const,paymentDate:new Date(),confirmedByUserId:actor.userId};
@@ -162,7 +181,14 @@ export class StaffRecordsService {
       if(decision?.status!=='REJECTED'&&periods.some(r=>overlaps(r.period,days[0],days[days.length-1]))) throw new ConflictException('Payroll already covers these dates');
       if(request){
         if(!request.reason.trim()||days[0]<employee.hireDate.toISOString().slice(0,10)) throw new BadRequestException('Check joining date and leave reason');
-        const saved=await tx.staffLeave.createMany({data:days.map(day=>({day:new Date(day),employeeId:employee.id,locationId:employee.locationId,reason:request.reason.trim()})),skipDuplicates:true});
+        const duration=request.duration??'FULL';
+        const minutes=duration==='HOURS'?Math.round(Number(request.hours)*60):null;
+        if(duration==='HOURS'){
+          const setup=await tx.paySetup.findUnique({where:{employeeId:employee.id}});
+          const limit=Number((setup?.settings as any)?.hours??defaults.hours);
+          if(!minutes||Number(request.hours)>limit)throw new BadRequestException('Enter leave hours above zero and up to '+limit+' per day');
+        }
+        const saved=await tx.staffLeave.createMany({data:days.map(day=>({duration,minutes,day:new Date(day),employeeId:employee.id,locationId:employee.locationId,reason:request.reason.trim()})),skipDuplicates:true});
         if(saved.count!==days.length) throw new ConflictException('Leave already requested for these dates');
         return saved;
       }

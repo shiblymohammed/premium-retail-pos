@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { IsIn, Matches, MaxLength, IsString, IsOptional, IsUUID } from 'class-validator';
+import {Type} from 'class-transformer';
+import { IsArray, ArrayMaxSize, ValidateNested, IsInt, Max, Min, IsIn, Matches, MaxLength, IsString, IsOptional, IsUUID } from 'class-validator';
 import { attendanceByShiftDate, attendanceDay } from '../attendance/attendance.service';
 
 const cash=/^\d{1,10}(?:\.\d{1,2})?$/;
@@ -12,7 +13,19 @@ export class PaySettings {
   @Matches(/^[0-6]$/) week:string;
   @IsIn(['BANK','LOAN']) priority:string;
 }
+class HourChoice {
+  @Matches(date) day:string;
+  @IsString() @MaxLength(120) basis:string;
+  @IsIn(['ACTUAL','STANDARD','CUSTOM']) choice:string;
+  @IsOptional() @IsInt() @Min(0) @Max(1440) minutes?:number;
+  @IsOptional() @IsString() @MaxLength(300) reason?:string;
+}
+export class Period {
+  @Matches(date) from:string;
+  @Matches(date) to:string;
+}
 export class RunInput {
+  @IsOptional() @IsArray() @ArrayMaxSize(31) @ValidateNested({each:true}) @Type(()=>HourChoice) choices?:HourChoice[];
   @Matches(date) from:string;
   @Matches(date) to:string;
   @Matches(cash) bonus:string;
@@ -31,6 +44,8 @@ export class Approval {
   @IsOptional() @IsUUID() loanId?:string;
 }
 export class LeaveInput {
+  @IsOptional() @IsIn(['FULL','HALF','HOURS']) duration?:string;
+  @IsOptional() @Matches(cash) hours?:string;
   @Matches(date) from:string;
   @Matches(date) to:string;
   @IsString() @MaxLength(300) reason:string;
@@ -43,7 +58,7 @@ export class Schedule {
   @Matches(cash) amount:string;
   @Matches(date) start:string;
 }
-export const defaults={mode:'FIXED',rate:'0',hours:'8',week:'1',priority:'BANK'};
+export const defaults={mode:'HOURLY',rate:'0',hours:'8',week:'1',priority:'BANK'};
 const D=Prisma.Decimal;
 const iso=(day:Date)=>day.toISOString().slice(0,10);
 export function dates(from:string,to:string){
@@ -64,6 +79,64 @@ export function installments(days:string[],start:string,frequency:string){
   }).length;
 }
 
+export async function dayReview(tx:Prisma.TransactionClient,employeeId:string,locationId:string,timezone:string,
+  input:Period & {choices?:HourChoice[]},settings:PaySettings){
+  const {from,to}=input;
+  const days=dates(from,to);
+  const range={gte:new Date(from),lte:new Date(to)};
+  const scope={employeeId,locationId};
+  const duties=await tx.dutyDay.findMany({where:{...scope,workDate:range},orderBy:{workDate:'asc'}});
+  const scheduledDates=duties.map(d=>iso(d.workDate));
+  const leaves=await tx.staffLeave.findMany({where:{...scope,day:range,status:{not:'REJECTED'}},orderBy:{day:'asc'}});
+  const punches=await tx.attendance.findMany({where:{...scope,punchTimestamp:{gte:new Date(Date.parse(from)-86400000),lt:new Date(Date.parse(to)+3*86400000)}},
+    include:{breaks:true},orderBy:{punchTimestamp:'asc'}});
+  const shifts=attendanceByShiftDate(punches,timezone);
+  const absences:string[]=[],paid:string[]=[],unpaid:string[]=[],issues:string[]=[];
+  const standard=Math.round(+settings.hours*60);
+  const daily=[];
+  let minutes=0,worked=0,total=0;
+  const choices=input.choices??[];
+  if(choices.some(c=>!c||!days.includes(c.day))||new Set(choices.map(c=>c.day)).size!==choices.length)
+    throw new BadRequestException('Check the dates of your hour adjustments');
+  for(const day of days){
+    const entries=shifts.get(day)||[];
+    const scheduled=scheduledDates.includes(day);
+    const leave=leaves.find(l=>l.day.toISOString().slice(0,10)===day);
+    const status=leave?.status??'';
+    const duration=leave?.duration??'FULL';
+    const shift=attendanceDay(entries);
+    const actual=shift.workMinutes;
+    const incomplete=entries.some((p,i)=>p.punchType==='IN'&&entries[i+1]?.punchType!=='OUT');
+    if(status==='PENDING') issues.push(day+' · Decide pending leave');
+    if(incomplete) issues.push(day+' · Missing clock-out');
+    if(entries.length){minutes+=actual;worked++}
+    else if(scheduled&&!leave) absences.push(day);
+    // A full day with punches needs explicit review. Partial leave covers only the unworked portion.
+    const requested=duration==='HALF'?Math.round(standard/2):duration==='HOURS'?leave!.minutes!:standard;
+    const covered=scheduled && (duration!=='FULL'||!entries.length)
+      ? Math.min(requested,Math.max(0,standard-actual)):0;
+    const credit=status==='PAID'?covered:0;
+    const unpaidMinutes=status==='UNPAID'?covered:0;
+    if(credit)paid.push(day);
+    if(unpaidMinutes)unpaid.push(day);
+    const eligible=actual+credit;
+    const target=standard-unpaidMinutes;
+    const short=scheduled&&!incomplete&&status!=='PENDING'&&eligible<target&&(entries.length>0||credit+unpaidMinutes>0);
+    const basis=[actual,standard,status,duration,covered,scheduled].join('/');
+    const edit=choices.find(c=>c.day===day);
+    if(edit&&edit.basis!==basis)throw new ConflictException(day+' · Attendance changed. Review hours again.');
+    if(edit?.choice==='CUSTOM'&&(!edit.reason?.trim()||edit.minutes==null))
+      throw new BadRequestException(day+' · Enter corrected hours and a reason');
+    if(edit?.choice==='STANDARD'&&!short)throw new BadRequestException('Standard hours apply to short shifts only');
+    if(short&&!edit)issues.push(day+' · Choose actual or standard hours in Attendance');
+    const payable=edit?.choice==='STANDARD'?target:edit?.choice==='CUSTOM'?edit.minutes!:eligible;
+    total+=payable;
+    daily.push({day,scheduled,actual,credit,unpaidMinutes,status,duration,standard,eligible,target,short,basis,payable,
+      breaks:shift.breakMinutes,incomplete, punches:entries.map(p=>({type:p.punchType,time:p.punchTimestamp.toISOString()}))});
+  }
+  return {daily,timezone,minutes,worked,scheduledDates,absences,paid,unpaid,issues,total};
+}
+
 export async function calculate(tx:Prisma.TransactionClient,employeeId:string,locationId:string,timezone:string,
   input:RunInput,settings:PaySettings,local:(d:Date,t:string)=>string){
   const {from,to}=input;
@@ -75,31 +148,9 @@ export async function calculate(tx:Prisma.TransactionClient,employeeId:string,lo
   if(input.bankDate) dates(input.bankDate,input.bankDate);
   const records=await tx.payrollRecord.findMany({where:{employeeId},select:{period:true}});
   if(records.some(r=>overlaps(r.period,from,to))) throw new ConflictException('Payroll already covers part of this period');
-  const range={gte:new Date(from),lte:new Date(to)};
-  const scope={employeeId,locationId};
-  const duties=await tx.dutyDay.findMany({where:{...scope,workDate:range},orderBy:{workDate:'asc'}});
-  const scheduledDates=duties.map(d=>iso(d.workDate));
-  const leaves=await tx.staffLeave.findMany({where:{...scope,day:range,status:{not:'REJECTED'}},orderBy:{day:'asc'}});
-  const punches=await tx.attendance.findMany({where:{...scope,punchTimestamp:{gte:new Date(Date.parse(from)-86400000),lt:new Date(Date.parse(to)+3*86400000)}},
-    include:{breaks:true},orderBy:{punchTimestamp:'asc'}});
-  const shifts=attendanceByShiftDate(punches,timezone);
-  const absences:string[]=[],paid:string[]=[],unpaid:string[]=[],issues:string[]=[];
-  let minutes=0,worked=0;
-  for(const day of days){
-    const entries=shifts.get(day)||[];
-    const leave=leaves.find(l=>iso(l.day)===day);
-    if(leave?.status==='PENDING') issues.push(day+' · Decide pending leave');
-    if(entries.length){
-      if(entries.some((p,i)=>p.punchType==='IN'&&entries[i+1]?.punchType!=='OUT')) issues.push(day+' · Missing clock-out');
-      minutes+=attendanceDay(entries).workMinutes;
-      worked++;
-    } else if(scheduledDates.includes(day)){
-      if(leave?.status==='PAID') paid.push(day);
-      else if(leave?.status==='UNPAID') unpaid.push(day);
-      else if(!leave) absences.push(day);
-    }
-  }
-  const hours=new D(minutes).div(60).add(new D(settings.hours).mul(paid.length));
+  const review=await dayReview(tx,employeeId,locationId,timezone,input,settings);
+  const {issues}=review;
+  const hours=new D(review.total).div(60);
   let base=new D(settings.rate).mul(settings.mode==='HOURLY'?hours:new D(days.length).div(7)).toFixed(2);
   if(input.override){
     if(settings.mode!=='FIXED'||!cash.test(input.override)||!input.note.trim()) throw new BadRequestException('Enter a valid adjusted basic pay and reason');
@@ -135,5 +186,5 @@ export async function calculate(tx:Prisma.TransactionClient,employeeId:string,lo
   const net=earnings.sub(bank);
   if(new D(base).gt('9999999999.99')||recovery.gt('9999999999.99')) throw new BadRequestException('Amount exceeds payroll limits');
   return {base,gross:gross.toFixed(2),earnings:earnings.toFixed(2),net:net.toFixed(2),due:due.toFixed(2),
-    recovery:recovery.toFixed(2),minutes,hours:hours.toFixed(2),worked,scheduledDates,absences,paid,unpaid,issues,allocations};
+    recovery:recovery.toFixed(2),...review,hours:hours.toFixed(2),allocations};
 }

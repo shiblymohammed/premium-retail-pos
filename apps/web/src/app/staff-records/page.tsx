@@ -1,5 +1,6 @@
 'use client';
 
+import {MoreRows} from './more-rows';
 import { PayCycle } from './pay-cycle';
 import { useAccess } from '@/lib/permissions';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -11,7 +12,8 @@ import { money, staffRequest, deactivateStaff, type PayrollRow } from './records
 import styles from './records.module.css';
 
 type DirectoryEntry = { id: string; firstName: string; lastName: string; employeeCode: string; location: { name: string } };
-type Loan = {
+export type Loan = {
+  issueDate:string;
   frequency:string; recoveryStart:string|null;
   id: string; kind: string; amount: string; monthlyInstallment: string | null; outstanding: string;
   terms: string | null; status: string; collectible: string; scheduled: string | null;
@@ -288,7 +290,7 @@ export default function StaffRecordsPage() {
               <tr key={index}><td>{localTime(entry.closedAt)}</td><td>{money(entry.expectedCash, currency)}</td><td>{money(entry.countedCash, currency)}</td><td>{money(entry.difference, currency)}</td></tr>)}</tbody></table></div> : <p>No closed drawers for this month.</p>}
           </section>}
         </div>}
-        {activeView === 'payroll' && profile.payroll && <PayCycle key={selected} id={selected} currency={currency} records={profile.payroll} loans={profile.loans??[]} admin={actor?.role==='SUPER_ADMIN'} manage={!!profile.canManagePayroll} reload={()=>setReload(v=>v+1)}/>}
+        {activeView === 'payroll' && profile.payroll && <PayCycle location={staff.location.name} employee={[staff.firstName,staff.lastName].join(' ')+' · '+staff.employeeCode} key={selected} id={selected} currency={currency} records={profile.payroll} loans={profile.loans??[]} admin={actor?.role==='SUPER_ADMIN'} manage={!!profile.canManagePayroll} reload={()=>setReload(v=>v+1)}/>}
         {activeView === 'loans' && profile.loans && <section className={styles.panel}>
           <div className={styles.top}><h2>Loans and advances</h2>
             {profile.canManagePayroll && <button type="button" className="admin-secondary" onClick={() => { setAddingLoan(!addingLoan); setLoan(emptyLoan); }}>
@@ -349,7 +351,7 @@ export default function StaffRecordsPage() {
                 <td>{money(record.outstanding, currency)}</td><td>{record.status.replaceAll('_', ' ')}</td><td>{record.terms || '—'}</td>
                 <td><div className={styles.collectionActions}>
                   {record.repayments.length > 0 && <details><summary>{record.repayments.length} collection{record.repayments.length === 1 ? '' : 's'}</summary>
-                    <ul>{record.repayments.map((payment) => <li key={payment.id}>{money(payment.amount, currency)} · {payment.isPayrollDeduction ? payment.payrollId ? ['Payroll', payment.payrollPeriod].filter(Boolean).join(' ') : 'Queued for payroll' : 'Manual'}{payment.paymentReference && ` · ${payment.paymentReference}`} · {payment.status === 'CONFIRMED' ? localTime(payment.paymentDate) : 'Pending'}</li>)}</ul>
+                    <div><MoreRows items={record.repayments} label="collections">{(payment) => <p key={payment.id}>{money(payment.amount, currency)} · {payment.isPayrollDeduction ? payment.payrollId ? ['Payroll', payment.payrollPeriod].filter(Boolean).join(' ') : 'Queued for payroll' : 'Manual'}{payment.paymentReference && ` · ${payment.paymentReference}`} · {payment.status === 'CONFIRMED' ? localTime(payment.paymentDate) : 'Pending'}</p>}</MoreRows></div>
                   </details>}
                   {profile.canManagePayroll && record.status === 'ACTIVE' && Number(record.collectible) > 0 &&
                     <button type="button" className="admin-secondary" disabled={busy} onClick={() => setCollection({ loan: record, id: crypto.randomUUID(), method: 'MANUAL', amount: record.collectible, reference: '' })}>Collect repayment</button>}

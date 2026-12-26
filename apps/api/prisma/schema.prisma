@@ -1178,6 +1178,8 @@ model PaySetup {
 }
 
 model StaffLeave {
+  duration String @default("FULL")
+  minutes Int?
   id String @id @default(uuid())
   employeeId String @map("employee_id")
   locationId String @map("location_id")

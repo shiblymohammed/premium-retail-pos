@@ -33,8 +33,8 @@ export type PayrollRow = {
   attendanceBasis?: {
     overtimeMinutes: number; lateDays: number; absences: string[]; manualRecovery?: string;
     scheduledDates?: string[]; overtimeHourlyRate?: string; lateDayDeduction?: string; absentDayDeduction?: string;
-    revision?: string; approvedAt?:string; minutes:number; hours:string; paid:string[]; unpaid:string[];
-    input:{account:string;bankDate:string;reference:string;note:string}; earnings:string; overpayment:string;
+    revision?: string; approvedAt?:string;addedLoan?:string|null;gross:string;recovery:string;net:string;worked:number;base:string;due:string; minutes:number; hours:string; paid:string[]; unpaid:string[];
+    input:{choices?:import('./pay-drawer').Choice[];account:string;bankDate:string;reference:string;note:string}; earnings:string; overpayment:string;
     settings:{mode:string;rate:string};
   } | null;
   deductions: string; advanceRecovery: string; net: string; paidAt: string | null; paymentReference: string | null;
