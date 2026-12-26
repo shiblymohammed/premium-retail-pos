@@ -86,6 +86,13 @@ export class StaffRecordsController {
     return {data:await this.staff.hours(id,a,body)};
   }
 
+  @Get(':id/payroll-history')
+  @Roles(Role.SUPER_ADMIN,Role.ADMIN)
+  @Permission('payroll.manage')
+  async payrollHistory(@CurrentUser() actor:RequestUser,@Param('id') id:string){
+    return {data:await this.staff.payrollHistory(id,actor)};
+  }
+
   @Get(':id/cycle')
   @Roles(Role.SUPER_ADMIN,Role.ADMIN)
   @Permission('payroll.manage')

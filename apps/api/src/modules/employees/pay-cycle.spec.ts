@@ -54,3 +54,13 @@ it('defaults to hourly and blocks unresolved short shifts until an explicit choi
   await expect(calc([{...key,choice:'STANDARD'}],half)).rejects.toThrow(/changed/);
   expect(await calc([],[{status:'UNPAID',day:new Date(input.from),duration:'HOURS',minutes:180}])).toMatchObject({base:'100.00',issues:[]});
 });
+
+it('allows a smaller repayment or a skip even when the full installment fits',async()=>{
+  const edit={account:'0',insufficient:'CUSTOM',customDeduction:'70.25',editReason:'Agreed reduced payment'};
+  expect(await run(edit)).toMatchObject({due:'100.00',recovery:'70.25',net:'929.75',issues:[]});
+  expect(await run({...edit,account:'950',customDeduction:'30'})).toMatchObject({recovery:'30.00',net:'20.00',issues:[]});
+  expect(await run({account:'0',insufficient:'SKIP'})).toMatchObject({recovery:'0.00',net:'1000.00'});
+  for(const changes of [{editReason:' '},{customDeduction:'100.01'},{customDeduction:'0'},{account:'950'}]){
+    await expect(run({...edit,...changes})).rejects.toThrow();
+  }
+});

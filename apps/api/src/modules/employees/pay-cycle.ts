@@ -33,7 +33,9 @@ export class RunInput {
   @Matches(cash) account:string;
   @IsString() @MaxLength(120) reference:string;
   @IsString() @MaxLength(10) bankDate:string;
-  @IsIn(['PARTIAL','SKIP','ASK']) insufficient:string;
+  @IsIn(['PARTIAL','SKIP','ASK','CUSTOM']) insufficient:string;
+  @IsOptional() @Matches(cash) customDeduction?:string;
+  @IsOptional() @IsString() @MaxLength(300) editReason?:string;
   @IsString() @MaxLength(12) override:string;
   @IsString() @MaxLength(300) note:string;
   @IsOptional() @IsUUID() revision?:string;
@@ -159,6 +161,15 @@ export async function calculate(tx:Prisma.TransactionClient,employeeId:string,lo
   const gross=new D(base).add(input.allowances).add(input.bonus);
   const bank=new D(input.account);
   let available=D.max(0,settings.priority==='BANK'?gross.sub(bank):gross);
+  const capacity=available;
+  const custom=input.insufficient==='CUSTOM';
+  if(custom){
+    if(!input.customDeduction || !cash.test(input.customDeduction) || !input.editReason?.trim())
+      throw new BadRequestException('Enter a custom deduction and a reason');
+    available=new D(input.customDeduction);
+    if(!available.gt(0)||available.gt(capacity))
+      throw new BadRequestException('Use a positive amount within available pay, or skip the deduction');
+  }
   const loans=await tx.loan.findMany({where:{employeeId,status:'ACTIVE'},include:{repayments:true},orderBy:[{issueDate:'asc'},{id:'asc'}]});
   const allocations=[];
   let recovery=new D(0),due=new D(0);
@@ -175,16 +186,17 @@ export async function calculate(tx:Prisma.TransactionClient,employeeId:string,lo
     due=due.add(amount);
     available=available.sub(take);
   }
-  if(due.gt(recovery)){
+  if(custom && available.gt(0)) throw new BadRequestException('Custom deduction exceeds scheduled installments');
+  if(input.insufficient==='SKIP'){
+    recovery=new D(0);
+    for(const a of allocations) a.amount='0.00';
+  }
+  if(due.gt(capacity)){
     if(input.insufficient==='ASK') issues.push('Choose partial recovery or skip this period');
-    if(input.insufficient==='SKIP'){
-      recovery=new D(0);
-      for(const a of allocations) a.amount='0.00';
-    }
   }
   const earnings=gross.sub(recovery);
   const net=earnings.sub(bank);
   if(new D(base).gt('9999999999.99')||recovery.gt('9999999999.99')) throw new BadRequestException('Amount exceeds payroll limits');
-  return {base,gross:gross.toFixed(2),earnings:earnings.toFixed(2),net:net.toFixed(2),due:due.toFixed(2),
+  return {capacity:capacity.toFixed(2),base,gross:gross.toFixed(2),earnings:earnings.toFixed(2),net:net.toFixed(2),due:due.toFixed(2),
     recovery:recovery.toFixed(2),...review,hours:hours.toFixed(2),allocations};
 }

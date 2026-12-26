@@ -161,3 +161,8 @@
  .drawerFoot {padding:10px 14px}
  .side .filters {grid-template-columns:minmax(0,1fr)}
 }
+.shortfall {display:grid;gap:14px;padding:18px;border:1px solid #df963c;border-radius:16px;background:color-mix(in srgb,#ffa756 10%,var(--retail-card))}
+.shortfall p {margin:0;font-size:14px}
+.shortfall h3 svg {color:#d48a17}
+.shortfall .switcher button {padding:11px 16px}
+.shortfall button:disabled {opacity:.55}

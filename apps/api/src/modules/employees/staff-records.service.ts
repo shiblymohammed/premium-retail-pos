@@ -90,6 +90,18 @@ export class StaffRecordsService {
     return dayReview(this.prisma,id,staff.locationId,timezone,period,(setup?.settings??defaults) as unknown as PaySettings);
   }
 
+  async payrollHistory(id:string,actor:RequestUser){
+    this.checkPayrollAccess(actor);
+    await this.employee(id,actor);
+    const events=await this.prisma.auditEvent.findMany({
+      where:{targetEntity:'EmployeePayroll',targetId:id},
+      orderBy:{createdAt:'desc'},
+      select:{id:true,createdAt:true,actor:{select:{email:true}},beforeValue:true,afterValue:true,action:true,reason:true},
+    });
+    return events.map(({beforeValue,afterValue,...event})=>({...event,
+      before:beforeValue?JSON.parse(beforeValue):null,after:JSON.parse(afterValue!)}));
+  }
+
   async cycle(id:string,actor:RequestUser,change?:PaySettings|RunInput|Approval){
     this.checkPayrollAccess(actor);
     const staff=await this.employee(id,actor);
@@ -114,9 +126,22 @@ export class StaffRecordsService {
       if(!input||!config) throw new BadRequestException('Save pay settings and a draft first');
       if(input.from<staff.hireDate.toISOString().slice(0,10)) throw new BadRequestException('Start the pay period on or after the joining date');
       const result=await calculate(tx,id,staff.locationId,timezone,input,settings,localDay);
+      const snapshot=(d:Draft)=>JSON.stringify({
+        period:d.input.from+' – '+d.input.to, currency:d.currency, revision:d.revision,
+        basic:d.result.base,allowances:d.input.allowances,bonus:d.input.bonus,
+        gross:d.result.gross,account:d.input.account,bankDate:d.input.bankDate,reference:d.input.reference,
+        deduction:d.result.recovery,decision:d.input.insufficient,net:d.result.net,
+        hours:d.result.hours,choices:d.input.choices,allocations:d.result.allocations,settings:d.settings,note:d.input.note,
+      });
+      const audit=(action:string,next:Draft)=>tx.auditEvent.create({data:{
+        actorId:actor.userId,targetEntity:'EmployeePayroll',targetId:id,action,
+        beforeValue:draft?snapshot(draft):null,afterValue:snapshot(next),
+        reason:next.input.editReason?.trim()||next.input.note||null,
+      }});
       if('from' in change){
         const next={reviewedBy:actor.userId,revision:randomUUID(),input:{...input,choices:input.choices?.map(c=>({...c}))??[]},settings:{...settings},currency,result};
         await tx.paySetup.update({where:{employeeId:id},data:{draft:next}});
+        await audit(draft?'EDIT':'CREATE',next);
         return next;
       }
       if(!draft||!isDeepStrictEqual(result,draft.result)||!isDeepStrictEqual(settings,draft.settings)||draft.currency!==currency)
@@ -150,6 +175,7 @@ export class StaffRecordsService {
         if(loan.repayments.filter(r=>r.status==='CONFIRMED').reduce((n,r)=>n.sub(r.amount),loan.amount).lte(0))
           await tx.loan.update({where:{id:a.id},data:{status:'FULLY_REPAID'}});
       }
+      await audit('APPROVE',draft);
       await tx.paySetup.update({where:{employeeId:id},data:{draft:Prisma.DbNull}});
       return {id:record.id};
     },{isolationLevel:'Serializable'});

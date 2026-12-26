@@ -7,11 +7,12 @@ import {money,staffRequest,type PayrollRow} from './records-api';
 import s from './records.module.css';
 
 type Settings={mode:string;rate:string;week:string;hours:string;priority:string};
-const empty={choices:[] as Choice[],from:'',to:'',account:'0',reference:'',bankDate:'',insufficient:'ASK',bonus:'0',allowances:'0',note:'',override:''};
-type Draft={input:typeof empty;revision:string;result:{gross:string;earnings:string;base:string;recovery:string;net:string;hours:string;minutes:number;worked:number;scheduledDates:string[];absences:string[];paid:string[];unpaid:string[];issues:string[];due:string;allocations:{id:string;label:string;amount:string;balance:string}[]}};
+const empty={choices:[] as Choice[],from:'',to:'',account:'0',reference:'',bankDate:'',insufficient:'ASK',customDeduction:'',editReason:'',bonus:'0',allowances:'0',note:'',override:''};
+type Draft={input:typeof empty;revision:string;result:{capacity?:string;gross:string;earnings:string;base:string;recovery:string;net:string;hours:string;minutes:number;worked:number;scheduledDates:string[];absences:string[];paid:string[];unpaid:string[];issues:string[];due:string;allocations:{id:string;label:string;amount:string;balance:string}[]}};
 type Data={settings:Settings;draft?:Draft;today:string};
 import type {Loan} from './page';
 import {MoreRows} from './more-rows';
+import {PayrollHistory} from './payroll-history';
 import {PayDrawer,type Choice} from './pay-drawer';
 const add=(d:string,n:number)=>new Date(Date.parse(d)+86400000*n).toISOString().slice(0,10);
 function lastWeek(today:string,start:string){
@@ -28,6 +29,8 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
   const [confirm,setConfirm]=useState(false);
   const [target,setTarget]=useState('');
   const [editing,setEditing]=useState(false);
+  const [custom,setCustom]=useState(false);
+  const [editPay,setEditPay]=useState(false);
   const [dirty,setDirty]=useState(false);
   const [panel,setPanel]=useState<'overview'|'hours'|'loans'>();
   const path='/'+id+'/';
@@ -38,7 +41,7 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
     staffRequest<Data>(path+'cycle',controller.signal).then(d=>{
       if(controller.signal.aborted)return;
       setData(d);setConfig(d.settings);setEditing(!Number(d.settings.rate)&&!d.draft);
-      const initial=d.draft?.input??{...empty,...lastWeek(d.today,d.settings.week)};
+      const initial={...empty,...lastWeek(d.today,d.settings.week),...d.draft?.input};
       setForm(d.settings.mode==='HOURLY'?{...initial,override:'',note:''}:initial);
       if(d.settings.mode==='HOURLY'&&initial.override)setDirty(true);
     }).catch(e=>{if(!controller.signal.aborted)setError(e.message)});
@@ -48,7 +51,7 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
   const r=draft?.result;
   const negative=!!r&&Number(r.net)<0;
   const active=loans.filter(l=>l.status==='ACTIVE'&&l.kind==='LOAN');
-  function change(fields:Partial<typeof empty>){setDirty(true);setForm({...form,...fields,...(('from' in fields||'to' in fields)&&{choices:[]})});setMessage('')}
+  function change(fields:Partial<typeof empty>){setDirty(true);setForm({...form,...fields,...(('from' in fields||'to' in fields)&&{choices:[],insufficient:'ASK',customDeduction:'',editReason:'',override:'',note:''})});setMessage('')}
   async function run(action:string,body:object){
     if(busy)return;
     setBusy(true);setMessage('');setError('');setConfirm(false);
@@ -59,10 +62,17 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
         setForm({...form,choices:[],...(!draft&&lastWeek(data.today,config.week)),...(config.mode==='HOURLY'&&{override:'',note:''})});
         setMessage('Pay settings saved. Review the dates before saving the draft.');
       }else if(action==='draft'&&data){
-        setData({...data,draft:result});setForm(result.input??form);setDirty(false);setMessage('Draft saved. Loan balances are unchanged.');
+        setData({...data,draft:result});setForm({...empty,...result.input,customDeduction:result.input.customDeduction??''});setEditPay(false);setCustom(false);setDirty(false);setMessage('Draft saved. Loan balances are unchanged.');
         setTarget(active.length===1?active[0].id:'');
       }else reload();
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
+  }
+  const capacity=Number(r?.capacity??Math.max(0,Number(r?.gross??0)-(data?.settings.priority==='BANK'?+form.account:0)));
+  const short=!!r&&+r.due>capacity;
+  const attendanceIssues=r?.issues.filter(v=>!v.startsWith('Choose partial'))??[];
+  function save(values:typeof empty){
+    void run('draft',{...values,customDeduction:values.insufficient==='CUSTOM'?values.customDeduction:undefined,
+      ...(!+values.account&&{bankDate:'',reference:''}),revision:draft?.revision});
   }
   const balance=Number(active.find(l=>l.id===target)?.outstanding??0);
   const deduction=Number(r?.allocations.find(l=>l.id===target)?.amount??0);
@@ -84,13 +94,14 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
         {admin&&<label>Payment priority<select value={config.priority} onChange={e=>setConfig({...config,priority:e.target.value})}><option value="BANK">Account Pay first</option><option value="LOAN">Loan first</option></select></label>}
         <button className="admin-primary" disabled={busy}>Save pay settings</button>
       </form>:<>
-      <form className={s.editor} onSubmit={e=>{e.preventDefault();void run('draft',{...form,...(!+form.account&&{bankDate:'',reference:''}),revision:draft?.revision})}}>
+      {(!r||dirty||editPay)&&<form className={s.editor} onSubmit={e=>{e.preventDefault();save(form)}}>
+        {editPay&&<div className={s.top}><h3 className={s.heading}>Edit payroll</h3>
+          <button type="button" className="admin-secondary" onClick={()=>{setForm({...empty,...draft!.input});setDirty(false);setEditPay(false);setError('')}}>Cancel edits</button></div>}
         <div className={s.top}><h3 className={s.heading}><CalendarDays/>Pay period</h3>
           <div className={s.tabs}><button type="button" className="admin-secondary" onClick={()=>change(lastWeek(data.today,config.week))}>Last full week</button>
           <button type="button" className="admin-secondary" onClick={()=>{const to=add(data.today.slice(0,7)+'-01',-1);change({from:to.slice(0,7)+'-01',to})}}>Last month</button></div></div>
         <div className={s.filters}>
           {(['from','to'] as const).map(k=><label key={k}>{k==='from'?'From':'To'}<input type="date" required max={add(data.today,-1)} value={form[k]} onChange={e=>change({[k]:e.target.value})}/></label>)}
-          <label>If pay is insufficient<select value={form.insufficient} onChange={e=>change({insufficient:e.target.value})}><option value="ASK">Ask before approval</option><option value="PARTIAL">Collect available pay</option><option value="SKIP">Skip loan deductions</option></select></label>
         </div>
         <h3 className={s.heading}><Landmark/>Earnings & bank payment · {currency}</h3>
         <div className={s.filters}>
@@ -101,21 +112,32 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
         {config.mode==='FIXED'&&<details open={!!form.override}><summary>Adjust basic pay for this period</summary><p className={s.muted}>Weekly pay is prorated by calendar days. Absences and unpaid leave have no automatic penalty.</p>
           <div className={s.filters}><label>Adjusted basic pay<input placeholder="Use weekly rate" type="number" min="0" step=".01" value={form.override} onChange={e=>change({override:e.target.value})}/></label>
           <label>Reason<input required={!!form.override} value={form.note} onChange={e=>change({note:e.target.value})}/></label></div></details>}
+        {r&&+r.due>0&&<div className={s.filters}>
+          <label>Loan deduction<select value={form.insufficient} onChange={e=>change({insufficient:e.target.value})}>
+            <option value="ASK">Scheduled installment</option><option value="SKIP">Skip this period</option>
+            <option value="CUSTOM">Custom amount</option>{form.insufficient==='PARTIAL'&&<option value="PARTIAL">Available pay</option>}
+          </select></label>
+          {form.insufficient==='CUSTOM'&&<label>Custom deduction<input type="number" min=".01" step=".01" required value={form.customDeduction} onChange={e=>change({customDeduction:e.target.value})}/></label>}
+          <p className={s.muted}>Up to the scheduled total. Older loans are paid first.</p>
+        </div>}
+        {(editPay||form.insufficient==='CUSTOM')&&<div className={s.filters}><label>Reason for adjustment<input required pattern=".*\S.*" maxLength={300} value={form.editReason} onChange={e=>change({editReason:e.target.value})}/></label></div>}
         <div className={s.top}><p className={s.muted}>One editable draft per employee · Up to 31 completed days</p><button className="admin-primary" disabled={busy}><Calculator size={16}/>Save draft & calculate</button></div>
-      </form>
-      {r&&!dirty&&<>
-        <div className={s.top}><h3 className={s.heading}><BadgeCheck/>Payroll review</h3><span className={s.badge}>Draft</span></div>
-        {r.issues.length>0&&<div className={s.actionBar}><strong>Provisional amounts · Resolve before approval</strong><button className="admin-secondary" onClick={()=>setPanel('hours')}>Review attendance</button></div>}
+      </form>}
+      {r&&!dirty&&!editPay&&<>
+        <div className={s.top}><h3 className={s.heading}><BadgeCheck/>Payroll review</h3><span className={s.badge}>{periodLabel(form.from+' – '+form.to)}</span>
+          <button className="admin-secondary" disabled={busy} onClick={()=>{setCustom(false);setEditPay(true);setForm({...form,editReason:''})}}>Edit payroll</button></div>
+        {attendanceIssues.length>0&&<div className={s.actionBar}><strong>Provisional amounts · Resolve before approval</strong><button className="admin-secondary" onClick={()=>setPanel('hours')}>Review attendance</button></div>}
         <PaySummary result={r} currency={currency} account={form.account} bonus={form.bonus} allowances={form.allowances}
           reference={form.bankDate+' · '+form.reference} note={form.note}
           rate={fmt(config.rate)+(config.mode==='FIXED'?' per week':' per hour')}/>
         {r.allocations.map(a=><div className={s.actionBar} key={a.id}><strong>{a.label}</strong>
           <span>Available · {fmt(a.balance)}</span><b>Collect {fmt(a.amount)}</b><span>After deduction · {fmt(+a.balance- +a.amount)}</span></div>)}
-        {r.issues.map(v=><Feedback key={v} tone="error">{v}</Feedback>)}
+        {attendanceIssues.map(v=><Feedback key={v} tone="error">{v}</Feedback>)}
         {negative&&<><p>Overpayment · {fmt(-Number(r.net))}. Only the superadmin can convert this amount.</p>
           {admin&&<label className={s.fields}>Add to<select value={target} onChange={e=>setTarget(e.target.value)}><option value="">New loan · manual recovery</option>{active.map(l=><option key={l.id} value={l.id}>{l.terms} · {fmt(l.outstanding)}</option>)}</select></label>}</>}
+        {short&&<Shortfall custom={custom} setCustom={setCustom} key={draft?.revision} form={form} due={+r.due} capacity={capacity} fmt={fmt} busy={busy} save={save}/>}
         <div className={s.actionBar}><span><LockKeyhole size={15}/> Approval locks this pay period.</span>
-          <button className="admin-primary" disabled={busy||!!r.issues.length||negative&&!admin} onClick={()=>setConfirm(true)}>Review & approve</button>
+          <button className="admin-primary" disabled={busy||custom||!!r.issues.length||negative&&!admin} onClick={()=>setConfirm(true)}>Review & approve</button>
         </div>
         {confirm&&<AdminModal isOpen title={negative?'Add the overpayment to a loan?':'Approve payroll?'}
           badgeIcon={negative?<CircleAlert/>:<BadgeCheck/>} subtitle={employee} onClose={()=>setConfirm(false)}
@@ -136,6 +158,7 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
     </section>}
     {message&&<Feedback tone="success">{message}</Feedback>}
     {error&&<Feedback tone="error">{error}</Feedback>}
+    {manage&&<PayrollHistory path={path} revision={draft?.revision}/>}
     <section className={s.panel}><h2 className={s.heading}><History/>Payroll history <span className={s.badge}>{records.length}</span></h2>
     {!records.length&&<p>No records yet.</p>}
     <MoreRows items={records} label="pay periods">{row=><details className={s.period} key={row.id} open={!row.paidAt}>
@@ -152,4 +175,28 @@ export function PayCycle({location,employee,id,currency,admin,manage,records,loa
       </form>}
     </details>}</MoreRows></section>
   </>;
+}
+
+function Shortfall({form,due,capacity,fmt,busy,save,custom,setCustom}:{
+  form:typeof empty;due:number;capacity:number;fmt:(n:number)=>string;busy:boolean;
+  save:(input:typeof empty)=>void;custom:boolean;setCustom:(v:boolean)=>void;
+}){
+  const [value,setValue]=useState('');
+  const [reason,setReason]=useState('');
+  return <section className={s.shortfall}>
+    <h3 className={s.heading}><CircleAlert size={19}/>Insufficient pay for the full installment</h3>
+    <Lines values={[[ 'Scheduled',fmt(due)],['Available for loans',fmt(capacity)],['Shortfall',fmt(due-capacity)]]}/>
+    <p role="status">{custom?'Enter the amount to collect and apply it before approval.':form.insufficient==='ASK'?'Choose a deduction before approval.':
+      form.insufficient==='SKIP'?'Skipped for this period.':form.insufficient==='PARTIAL'?'Collecting available pay.':'Custom deduction saved.'}</p>
+    <div className={s.switcher}>
+      {capacity>0&&<button disabled={busy} aria-pressed={!custom&&form.insufficient==='PARTIAL'} onClick={()=>save({...form,insufficient:'PARTIAL',editReason:'Collect available pay'})}>Deduct {fmt(capacity)}</button>}
+      <button disabled={busy} aria-pressed={!custom&&form.insufficient==='SKIP'} onClick={()=>save({...form,insufficient:'SKIP',editReason:'Skip installment for this period'})}>Skip deduction</button>
+      {capacity>0&&<button disabled={busy} aria-pressed={custom||form.insufficient==='CUSTOM'} onClick={()=>setCustom(!custom)}>{custom?'Cancel custom amount':'Custom amount'}</button>}
+    </div>
+    {custom&&<form className={s.filters} onSubmit={e=>{e.preventDefault();save({...form,insufficient:'CUSTOM',customDeduction:value,editReason:reason})}}>
+      <label>Custom deduction<input type="number" min="0.01" max={capacity} step=".01" required value={value} onChange={e=>setValue(e.target.value)}/></label>
+      <label>Reason for adjustment<input required pattern=".*\S.*" maxLength={300} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <button disabled={busy} className="admin-primary">Apply deduction</button>
+    </form>}
+  </section>
 }
