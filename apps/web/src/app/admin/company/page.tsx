@@ -1,5 +1,6 @@
 'use client';
 
+import { Branding } from '@/components/workspace-brand';
 import {
   Building2,
   Check,
@@ -1084,6 +1085,7 @@ export default function CompanySettingsPage() {
             </div>
           </div>
 
+          {getStoredSession()?.user.role==='SUPER_ADMIN' && <Branding/>}
           <form onSubmit={handleSaveCompany}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '18px', marginBottom: '24px' }}>
               <div>

@@ -1,0 +1,1 @@
+CREATE TABLE workspace_brand (id INTEGER PRIMARY KEY DEFAULT 1 CHECK(id=1), name TEXT NOT NULL);

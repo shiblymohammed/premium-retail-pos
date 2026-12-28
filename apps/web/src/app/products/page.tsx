@@ -143,7 +143,7 @@ export default function ProductsPage() {
   const [priceTarget, setPriceTarget] = useState<ProductItem | null>(null);
   const [priceInput, setPriceInput] = useState('');
   const [priceReason, setPriceReason] = useState('');
-  const supplierLocations = stockLocations.filter((location) => location.type === 'MAIN_WAREHOUSE');
+  const supplierLocations = stockLocations.filter((location) => location.isActive !== false);
   const [currency, setCurrency] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -188,6 +188,7 @@ export default function ProductsPage() {
       {product.manual && <small>Selling price</small>}
       {!product.manual && row ? <button type="button" onClick={()=>showCost(row.id)} aria-label={`View price for ${product.sku}`}><b>{amount}</b></button> : <b>{amount}</b>}
       <small>per {product.baseUnit}</small>
+      {row && <button type="button" className={styles.breakdown} onClick={()=>showCost(row.id)}>Price breakdown ↗</button>}
       {row && costs && (product.manual || row.needsOpening) && <CostLink row={row} currency={costs.currency} open={()=>showCost(row.id)}/>}
     </div>;
   }

@@ -77,6 +77,10 @@ export const money = (currency: string, n: string | number | null | undefined) =
     ? '—'
     : new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(n));
 const qty = (r: CostRow, n: number) => stockQuantity(n, r.unit, r.size);
+function Packs({row,n}:{row:CostRow;n:number}){
+  const [cartons,units]=qty(row,n).split(' · ');
+  return <span className={s.packs}><b>{cartons}</b>{units&&<small>{units}</small>}</span>;
+}
 export const valued = (r: CostRow) => r.average != null && !r.sites.some((l) => l.units < 0);
 export const margin = (r: CostRow) =>
   r.average != null && Number(r.selling) > 0
@@ -125,14 +129,13 @@ export function Preview({
   const avg = w.value == null ? null : (Number(w.value) + quantity * Number(price)) / (w.quantity + quantity);
   return (
     <div className={s.preview}>
-      <b>After receipt · {data.currency}</b>
+      <b>Stock at this location · {data.currency}</b>
+      <div className={s.compare}><div>Current<Packs row={row} n={row.units}/></div><b>→</b><div>After receipt<Packs row={row} n={row.units+quantity}/></div></div>
       {avg == null ? (
         <span>Review the opening balance before valuing this stock.</span>
       ) : (
         <>
-          <span>
-            Stock · {qty(row, row.units)} → {qty(row, row.units + quantity)}
-          </span>
+
           <span>
             Weekly average · {f(row.average)} → <b>{f(avg)}</b> per {row.unit}
           </span>
@@ -481,7 +484,7 @@ export function CostPanel({
                     <small>
                       {r.manual ? 'Selling price' : r.needsOpening ? 'Previous price' : 'Current stock'}
                     </small>
-                    <strong>{r.manual || r.needsOpening ? f(r.selling) : qty(r, r.units)}</strong>
+                    <strong>{r.manual || r.needsOpening ? f(r.selling) : <Packs row={r} n={r.units}/>}</strong>
                   </div>
                   <div>
                     <small>Gross margin</small>

@@ -10,6 +10,7 @@ export interface AdminModalProps {
   badgeIcon?: React.ReactNode;
   subtitle?: string;
   maxWidth?: string;
+  compact?: boolean;
   children: React.ReactNode;
   footer?: React.ReactNode;
 }
@@ -21,6 +22,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   badgeIcon = <Zap size={22} aria-hidden="true" />,
   subtitle,
   maxWidth = '560px',
+  compact = false,
   children,
   footer,
 }) => {
@@ -45,7 +47,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         backdropFilter: 'blur(4px)',
         display: 'grid',
         placeItems: 'center',
-        padding: '24px 16px',
+        padding: compact ? '8px' : '24px 16px',
         zIndex: 500,
       }}
       onClick={onClose}
@@ -55,7 +57,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         style={{
           width: '100%',
           maxWidth,
-          maxHeight: '90vh',
+          maxHeight: compact ? 'calc(100dvh - 16px)' : '90vh',
           background: 'var(--retail-card)',
           borderRadius: '16px',
           boxShadow: '0 20px 60px rgba(0, 0, 0, 0.22)',
@@ -69,7 +71,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         {/* Header */}
         <div
           style={{
-            padding: '20px 24px',
+            padding: compact ? '8px 14px' : '20px 24px',
             borderBottom: '1px solid var(--retail-edge)',
             display: 'flex',
             alignItems: 'center',
@@ -124,7 +126,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div style={{ padding: '24px', overflowY: 'auto', flex: 1 }}>
+        <div style={{ padding: compact ? '12px' : '24px', overflowY: 'auto', flex: 1 }}>
           {children}
         </div>
 
@@ -132,7 +134,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         {footer && (
           <div
             style={{
-              padding: '16px 24px',
+              padding: compact ? '8px 12px' : '16px 24px',
               background: 'var(--retail-raised)',
               borderTop: '1px solid var(--retail-edge)',
               display: 'flex',

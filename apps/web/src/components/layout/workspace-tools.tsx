@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { useLiveRefresh } from '@/lib/live-updates';
 import { ArrowRight, BellRing, Check, ChevronDown, CircleHelp, LockKeyhole, DoorOpen, MapPinned, RefreshCw, ScanSearch, Shield, SlidersHorizontal, UserRoundCog } from 'lucide-react';
 import Link from 'next/link';
@@ -67,6 +68,7 @@ export function WorkspaceTools({
   const toolsRef = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const panel: Tool | null = isLocationOpen ? 'location' : isProfileOpen ? 'profile' : localPanel;
+  const route = usePathname();
   const locationLocked = locationOptions.length <= 1;
   const supportsUserLookup = links.some((link) => link.href === '/admin/users');
   const canReadReports = links.some((link) => link.href === '/reports');
@@ -163,7 +165,7 @@ export function WorkspaceTools({
       closePanels();
       toolsRef.current?.querySelector<HTMLButtonElement>(`[data-tool="${panel}"]`)?.focus();
     }}>
-      <div className="drive-location-wrap utility-wrap">
+      {route!=="/trade" && <div className="drive-location-wrap utility-wrap">
         <button type="button" className="utility-location" data-tool="location" aria-label={`Store: ${location || 'Location unavailable'}`} aria-expanded={!locationLocked ? panel === 'location' : undefined} aria-disabled={locationLocked} data-tip={locationLocked ? 'Current location scope' : 'Choose a store or location'} onClick={() => { if (!locationLocked) toggle('location'); }}>
           {locationLocked ? <Shield size={16} aria-hidden="true" /> : <MapPinned size={16} aria-hidden="true" />}
           <span>{location || 'Location unavailable'}</span>
@@ -177,7 +179,7 @@ export function WorkspaceTools({
             </button>)}
           </div>
         )}
-      </div>
+      </div>}
       <div className="utility-icon-group">
         <button type="button" className="utility-button" aria-label="Refresh page" data-tip="Refresh page"
           onClick={() => {

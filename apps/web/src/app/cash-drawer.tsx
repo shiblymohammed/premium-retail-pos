@@ -117,21 +117,23 @@ export function CashDrawer({
     if (!busy) setOpen(false);
   }
 
+  const counting = !!(ready && drawer && !review && !closeHref);
   return <>
     {!hideTrigger && <button type="button" className="admin-secondary" onClick={() => { setError(''); setOpen(true); }}>
       <Wallet size={16} aria-hidden="true" /> Cash drawer{ready ? drawer ? ' · Open' : ' · Closed' : ''}
     </button>}
-    <AdminModal isOpen={open} onClose={closeDialog} title="Cash drawer" maxWidth="600px"
+    <AdminModal isOpen={open} onClose={closeDialog} title="Cash drawer" compact={counting} maxWidth={counting ? "820px" : "600px"}
       badgeIcon={<Wallet size={22} aria-hidden="true" />}
-      subtitle={!ready ? undefined : drawer ? 'Count all cash including opening cash. The POS subtracts the opening float automatically.' : 'Enter the cash available for change at the start of the shift.'}
+      subtitle={!ready || counting ? undefined : drawer ? 'Count the cash in the drawer before setting aside the float.' : 'Enter the cash available for change at the start of the shift.'}
       footer={<>
+        {counting && <div className="drawer-running-total">Cash including float<strong aria-live="polite">{formatMoney(cash)}</strong></div>}
         <button type="button" className="admin-secondary" disabled={busy} onClick={review ? () => setReview(false) : closeDialog}>{review ? 'Edit count' : 'Done'}</button>
         {drawer && closeHref ? <Link className="admin-primary" href={closeHref}>Settle in Checkout</Link> :
           <button type="submit" form={formId} className="admin-primary" disabled={busy || !ready || (!!drawer && (!canClose || !values.length || (review && !answer)))}>
             {busy ? 'Saving…' : drawer ? review ? 'Close drawer' : 'Review count' : 'Open drawer'}
           </button>}
       </>}>
-      <div className="drawer-body">
+      <div className={counting ? "drawer-body drawer-counting" : "drawer-body"}>
         {error && <Feedback tone="error">{error}</Feedback>}
         {!ready && !error && <p role="status">Checking drawer status…</p>}
         {ready && <form id={formId} onSubmit={(event) => void submit(event)}>
@@ -140,11 +142,11 @@ export function CashDrawer({
               {(review || closeHref) && <div><dt>Total system amount</dt><dd>{formatMoney(system)}</dd></div>}
               <div style={{background:'var(--retail-accent-soft)',color:'var(--retail-accent-strong)'}}><dt>Store expenses</dt><dd>{formatMoney(drawer.expenseTotal??0)}</dd></div>
               <div><dt>Opening float</dt><dd>{formatMoney(drawer.openingCash)}</dd></div>
-              {!closeHref && <div><dt>All cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
+              {review && !closeHref && <div><dt>All cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
               {review && <div><dt>Cash excluding float</dt><dd>{formatMoney(cash - Number(drawer.openingCash))}</dd></div>}
               {review && <div><dt>Card total</dt><dd>{formatMoney(card)}</dd></div>}
             </dl>
-            {Number(drawer.expenseTotal)>0 && <small>Count the cash left after expenses, including the opening float. Leave the system amount unchanged for expenses.</small>}
+            {Number(drawer.expenseTotal)>0 && <small>Do not subtract expenses again from the system amount.</small>}
             {!closeHref && (review ? <fieldset style={{border:'none', padding:0}}>
               <legend>Did you place the opening cash of {formatMoney(drawer.openingCash)} back in the drawer?</legend>
               <p>Both answers allow closing. Your counted total stays the same.</p>
@@ -153,15 +155,20 @@ export function CashDrawer({
                   onChange={() => setAnswer(value)} /> {value === 'yes' ? 'Yes' : 'No'}
               </label>)}
             </fieldset> : <>
-              <p>Enter the number of notes or coins for each value. Blank counts as zero.</p>
-              <div className="drawer-fields" style={{gridTemplateColumns:'repeat(auto-fit, minmax(120px, 1fr))', marginBottom:16}}>
-                {counts.map(({denomination, count}) => <label key={denomination}>{formatMoney(denomination/100)}
+              <section className="cash-count">
+                <header>
+                  <strong>Include the {formatMoney(drawer.openingCash)} opening float.</strong>{' '}
+                  Enter the number of notes or coins. Blanks count as zero.
+                </header>
+                {[0, 1].map(index => <div key={index} aria-hidden="true"><b>Value</b><b>Quantity</b><b>Subtotal</b></div>)}
+                {counts.map(({denomination,count})=><label key={denomination}>
+                  <b>{formatMoney(denomination/100)}</b>
                   <input type="number" min="0" max="100000000" step="1" inputMode="numeric" placeholder="0"
                     aria-label={'Quantity of '+formatMoney(denomination/100)} value={quantities[denomination] || ''}
-                    onChange={e => setQuantities({...quantities, [denomination]:e.target.value})} />
-                  <small>{formatMoney(count*denomination/100)}</small>
+                    onChange={e => setQuantities({...quantities, [denomination]:e.target.value})}/>
+                  <span>{formatMoney(count*denomination/100)}</span>
                 </label>)}
-              </div>
+              </section>
               <div className="drawer-fields">
                 <label>Total system amount
                   <input type="number" inputMode="decimal" min="0" max="999999999999.99" step="0.01" required

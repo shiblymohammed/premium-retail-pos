@@ -403,6 +403,11 @@ describe('API runtime (e2e)', () => {
     try {
       const {user,token}=await login(Role.SUPER_ADMIN);
       const cashier=await login(Role.CASHIER);
+      const brand='/api/v1/workspace-brand';
+      await server.patch(brand).auth(cashier.token,{type:'bearer'}).send({name:'Test'}).expect(403);
+      await server.patch(brand).auth(token,{type:'bearer'}).send({name:'  '}).expect(400);
+      await server.patch(brand).auth(token,{type:'bearer'}).send({name:'Demo Market'}).expect(200);
+      expect((await server.get(brand).expect(200)).body.data.name).toBe('Demo Market');
       const company=await db.company.create({data:{name:'Demo',requireCheckoutDrawer:false,invoicePrefix:randomUUID().slice(0,8),currency:'USD'}});
       const site=await db.location.create({data:{name:'Demo warehouse',companyId:company.id,type:'MAIN_WAREHOUSE'}});
       const product=await db.product.create({data:{name:'Rice',baseUnit:'packet',unitsPerCarton:10,purchasePrice:0,sellingPrice:15,variants:{create:{sku:randomUUID(),name:'Default'}}},include:{variants:true}});

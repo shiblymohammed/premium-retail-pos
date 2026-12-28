@@ -51,6 +51,7 @@ export default function TradePage() {
     }
     const controller = new AbortController();
     void tradeRequest<StockLocation[]>('/locations', session.accessToken, controller.signal).then((locations) => {
+      locations=locations.filter(l=>l.isActive!==false);
       setLocations(locations);
       const params = new URLSearchParams(window.location.search);
       const requested = params.get('locationId');
@@ -120,9 +121,9 @@ export default function TradePage() {
       canPay={canPay} canOrder={canOrder} reload={reload} onPurchase={()=>setImmediate(true)} onReceive={setReceiving} />}
     {token && location && tab === 'receipts' && (canOrder || canPay) && <GoodsReceipts key={locationId} token={token} locationId={locationId} initialSearch={receiptSearch} />}
     {token && location?.type === 'RETAIL_STORE' && canCredit && tab === 'credit' && <CustomerCredit key={locationId} token={token} locationId={locationId} />}
-    {location && (receiving || immediate) && <StockIntake mode="supplier" apiBase={API} token={token} locations={[location]} initialLocation={location.name}
+    {location && (receiving || immediate) && <StockIntake mode="supplier" apiBase={API} token={token} locations={receiving?[location]:locations} initialLocation={location.name}
       variants={catalogue}
       purchaseOrder={receiving??undefined} onCancel={() => { setImmediate(false); setReceiving(null); }}
-      onSaved={(message) => { setImmediate(false); setReceiving(null); setNotice(message); setReload((value) => value + 1); }} />}
+      onSaved={(message, destination) => { setLocationId(destination); setImmediate(false); setReceiving(null); setNotice(message); setReload((value) => value + 1); }} />}
   </main>;
 }

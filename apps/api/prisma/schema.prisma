@@ -1237,3 +1237,9 @@ model CostRevision {
   @@index([companyId, variantId])
   @@map("cost_revisions")
 }
+
+model WorkspaceBrand {
+  id Int @id @default(1)
+  name String
+  @@map("workspace_brand")
+}

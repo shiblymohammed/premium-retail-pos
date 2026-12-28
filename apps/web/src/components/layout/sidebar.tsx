@@ -1,5 +1,6 @@
 'use client';
 
+import { useBrand } from '@/components/workspace-brand';
 import {
   ArrowLeftRight,
   Banknote,
@@ -82,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   handleSignOut,
 }) => {
   const router = useRouter();
+  const brand=useBrand();
   const activeHref = visibleGroups
     .flatMap((group) => group.links)
     .filter((link) => pathname === link.href || (link.href !== '/' && pathname.startsWith(`${link.href}/`)))
@@ -90,9 +92,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside id="workspace-navigation" className="drive-sidebar" aria-label="Application sidebar">
       <div className="workspace-brand-row">
-      <Link className="drive-sidebar-brand" href={homeRoute} onClick={onNavigate} aria-label="Premium Retail workspace">
+      <Link className="drive-sidebar-brand" href={homeRoute} onClick={onNavigate} aria-label={brand+" workspace"}>
         <span className="drive-sidebar-brand-icon"><NavIcon name="brand" size={22} /></span>
-        <span className="workspace-brand-name">Premium Retail</span>
+        <span className="workspace-brand-name" title={brand}>{brand}</span>
       </Link>
       <button type="button" className="drive-icon-button workspace-sidebar-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} onClick={toggleSidebar} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
         {collapsed ? <PanelLeftOpen size={19} aria-hidden="true" /> : <PanelLeftClose size={19} aria-hidden="true" />}

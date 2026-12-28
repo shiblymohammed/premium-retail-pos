@@ -209,3 +209,7 @@
     padding-inline: 11px;
   }
 }
+.compare {display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;margin:6px 0}
+.compare>div {background:var(--retail-card);padding:10px;border-radius:12px;overflow-wrap:anywhere;font-size:12px}
+.packs {display:grid;gap:2px;font-size:16px;line-height:1.4}
+.packs small {color:var(--retail-muted);font-size:13px;font-weight:500}

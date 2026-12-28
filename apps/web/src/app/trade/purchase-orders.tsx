@@ -74,8 +74,9 @@ export function PurchaseOrders({ view, token, locationId, locationName, catalogu
 
   return <section className={styles.panel}>
     <header className={tradeStyles.sectionHeader}><h2>{showingPayments ? 'Supplier payments' : 'Purchase orders'}</h2>
+      <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
       {!showingPayments && canOrder && <button type="button" className="admin-primary" disabled={busy || !catalogue.length} onClick={onPurchase}><Plus size={16}/> New purchase</button>}
-      {!showingPayments && canOrder && <button type="button" className="admin-secondary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> Order for later</button>}
+      {!showingPayments && canOrder && <button type="button" className="admin-secondary" disabled={busy || !catalogue.length} onClick={() => { setError(''); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" /> Order for later</button>}</div>
     </header>
     {error && (!createOpen || showingPayments) && <Feedback tone="error">{error}</Feedback>}
     {!showingPayments && createOpen && <AdminModal isOpen title="New purchase order" subtitle={locationName} maxWidth="720px"

@@ -1,5 +1,6 @@
 'use client';
 
+import { useBrand } from '@/components/workspace-brand';
 import React, { FormEvent, useState } from 'react';
 import { getStoredSession } from '@/lib/auth';
 import { saveDevicePin } from '@/lib/device-lock';
@@ -149,6 +150,7 @@ export function SettingPanel({ id, role, prefs, checkoutCurrency, onUpdate, onSa
   onUpdate: UpdatePref;
   onSaved: (msg: string) => void;
 }) {
+  const brand=useBrand();
   switch (id) {
     case 'password':
       return <PasswordPanel onSaved={onSaved} />;
@@ -252,7 +254,7 @@ export function SettingPanel({ id, role, prefs, checkoutCurrency, onUpdate, onSa
           <div className={styles.section}>
             <p className={styles.sectionLabel}>Preview</p>
             <div className={styles.receipt}>
-              <b>Premium Retail</b>
+              <b>{brand}</b>
               <div>{prefs.receiptHeaderTagline || ' '}</div>
               <hr />
               <div className={styles.receiptLine}><span>1 × Product name</span><span>₹0.00</span></div>

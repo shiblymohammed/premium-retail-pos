@@ -1,5 +1,6 @@
 'use client';
 
+import { useBrand } from '@/components/workspace-brand';
 import { ArrowRight, BarChart3, Eye, EyeOff, LockKeyhole, Mail, Package, ScanLine, Store } from 'lucide-react';
 import { FormEvent, Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -39,6 +40,7 @@ function responseMessage(body: unknown) {
 }
 
 function LoginForm() {
+  const brand=useBrand();
   const router = useRouter();
   const searchParams = useSearchParams();
   const returnUrl = searchParams.get('returnUrl');
@@ -177,9 +179,9 @@ function LoginForm() {
     <main className={styles.container}>
       <div className={styles.pageLayout}>
         <section className={styles.loginCard} aria-labelledby="login-title">
-          <a href="/login" className={styles.brand} aria-label="Premium Retail sign in">
+          <a href="/login" className={styles.brand} aria-label={brand+" sign in"}>
             <span className={styles.brandBadge}><Store size={22} strokeWidth={1.8} aria-hidden="true" /></span>
-            <strong>Premium Retail</strong>
+            <strong>{brand}</strong>
           </a>
 
           <div className={styles.loginContent}>
@@ -224,10 +226,10 @@ function LoginForm() {
             <p className={styles.helpNote}>Forgot your password? Ask your Super Admin to reset it.</p>
           </div>
 
-          <footer className={styles.cardFooter}>© {new Date().getFullYear()} Premium Retail</footer>
+          <footer className={styles.cardFooter}>© {new Date().getFullYear()} {brand}</footer>
         </section>
 
-        <section className={styles.visualPanel} aria-label="Premium Retail features">
+        <section className={styles.visualPanel} aria-label={brand+" features"}>
           <div className={styles.visualCopy}>
             <span className={styles.kicker}>PREMIUM RETAIL POS</span>
             <h2>Run your store<br />from one workspace.</h2>

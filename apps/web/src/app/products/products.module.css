@@ -759,3 +759,9 @@ button.chip:hover { filter: brightness(0.95); }
 .priceDetails button:hover { text-decoration: underline; }
 .purchaseSummary { display:grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,215px),1fr)); align-items:center; gap:14px; padding:16px; border:1px solid var(--retail-edge); border-radius:14px; }
 .purchaseSummary strong { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+.priceDetails button.breakdown {cursor:pointer;line-height:1.4;font-family:inherit;border:1px solid var(--retail-accent-line);background:var(--retail-accent-soft);padding:3px 7px;border-radius:8px;color:var(--retail-accent-strong);font-weight:650;font-size:12px;white-space:normal;text-align:left}
+.purchaseSummary header,.paymentTotals {grid-column:1/-1;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.purchaseSummary header span {border-radius:20px;padding:4px 10px;background:var(--retail-accent-soft);color:var(--retail-accent-strong);font-size:12px;font-weight:700}
+.paymentTotals>div {flex:1 1 125px;background:var(--retail-raised);border-radius:10px;padding:12px;font-size:13px;overflow-wrap:anywhere}
+.paymentTotals strong {margin-top:5px}
+.paymentTotals>div:nth-child(2) {background:light-dark(#e7f7ee,#15382c)}
