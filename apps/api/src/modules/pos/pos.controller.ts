@@ -1,3 +1,5 @@
+import { Role } from '@prisma/client';
+import { ExpenseDto, VoidExpenseDto } from './dto/expense.dto';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { CloseCashDrawerDto, OpenCashDrawerDto } from './dto/cash-drawer.dto';
 import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
@@ -38,6 +40,27 @@ export class PosController {
   @Permission('sales.receipts')
   async recentReceipts(@CurrentUser() actor: RequestUser, @Query('locationId') locationId?: string, @Query('invoiceNumber') invoiceNumber?: string) {
     return { data: await this.posService.recentReceipts(actor, locationId, invoiceNumber) };
+  }
+
+  @Get('cash-drawer/expenses')
+  @Roles(...CHECKOUT_ROLES)
+  @Permission('cash.drawer')
+  async listExpenses(@CurrentUser() actor: RequestUser, @Query('locationId') locationId?: string) {
+    return { data: await this.posService.listExpenses(actor, locationId) };
+  }
+
+  @Post('cash-drawer/expenses')
+  @Roles(...CHECKOUT_ROLES)
+  @Permission('cash.drawer')
+  async recordExpense(@CurrentUser() actor: RequestUser, @Body() dto: ExpenseDto, @Query('locationId') locationId?: string) {
+    return { data: await this.posService.recordExpense(actor, dto, locationId) };
+  }
+
+  @Post('cash-drawer/expenses/void')
+  @Roles(Role.STORE_MANAGER, Role.SUPER_ADMIN)
+  @Permission('cash.drawer')
+  async voidExpense(@CurrentUser() actor: RequestUser, @Body() dto: VoidExpenseDto, @Query('locationId') locationId?: string) {
+    return { data: await this.posService.voidExpense(actor, dto, locationId) };
   }
 
   @Get('cash-drawer')

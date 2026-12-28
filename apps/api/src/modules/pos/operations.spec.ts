@@ -21,8 +21,8 @@ describe('Duty roster and drawer', () => {
     expect(tx.dutyDay.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[500,0,true,0,25],[500,0,true,2,30],[500,5,false,1,25]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups,sales) => {
-    const drawer = { id:'drawer',openingCash:new Prisma.Decimal(opening) };
+  it.each([[500,0,true,0,25,0],[500,0,true,2,30,0],[500,5,false,1,25,0],[500,0,true,0,35,10]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups,sales,expenseTotal) => {
+    const drawer = { id:'drawer',expenseTotal:new Prisma.Decimal(expenseTotal),openingCash:new Prisma.Decimal(opening) };
     const store = { id:'outlet',type:'RETAIL_STORE',isActive:true,drawerDenominations:[500,2000], notifyDrawerManager:enabled };
     const db:any = {
       $transaction:(fn:any) => fn(db), $queryRaw:jest.fn(),
@@ -33,7 +33,7 @@ describe('Duty roster and drawer', () => {
       inAppNotification:{createMany:jest.fn()},
     };
     const service = new PosService(db);
-    const dto = { id:'drawer',counts:[{denomination:500,count:1},{denomination:2000,count:26}],openingCashPlaced:false,countedCard:card };
+    const dto = { id:'drawer',expenseTotal,counts:[{denomination:500,count:1},{denomination:2000,count:26}],openingCashPlaced:false,countedCard:card };
     await expect(service.closeCashDrawer(actor,{...dto,counts:[counts[0],counts[0]]})).rejects.toThrow('Denominations changed');
     const result = await service.closeCashDrawer(actor,dto);
     expect(result.countedCash?.toFixed(2)).toBe('525.00');

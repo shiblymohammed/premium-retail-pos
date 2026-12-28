@@ -5,6 +5,7 @@ import { downloadPdf } from '@/lib/report-download';
 
 import { useAccess } from '@/lib/permissions';
 import { AdminModal } from '@/components/admin/admin-modal';
+import { StoreExpenses } from './store-expenses';
 import { CashDrawer } from './cash-drawer';
 import { countInUnit, ReturnHistory, soldUnitPrice, type SaleReturnRecord } from '@/components/sales/return-history';
 import { InfoHint } from '@/components/ui/info-hint';
@@ -304,6 +305,7 @@ export default function PosTerminal() {
   const [storeOptions, setStoreOptions] = useState<Array<{ id: string; name: string }>>([]);
   const [checkoutLocation, setCheckoutLocation] = useState('');
   const { can } = useAccess();
+  const [expensesOpen,setExpensesOpen]=useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [refundDrawerOpen, setRefundDrawerOpen] = useState(false);
   const [returnsOpen, setReturnsOpen] = useState(false);
@@ -397,7 +399,7 @@ export default function PosTerminal() {
       return a.product.name.localeCompare(b.product.name) || a.variant.name.localeCompare(b.variant.name);
     }), [activeVariants, catalogSort, selectedCategory]);
 
-  const checkoutIdle=!!terminal && queueLocationChecked===terminal.location.id && !(opening || busy || cart.length || checkoutOpen || drawerOpen || returnsOpen || refundDrawerOpen
+  const checkoutIdle=!!terminal && queueLocationChecked===terminal.location.id && !(opening || busy || cart.length || checkoutOpen || expensesOpen || drawerOpen || returnsOpen || refundDrawerOpen
     || receiptHistoryOpen || offlineDrawerOpen || lastReceipt || saleRetryPending || controlBusy || saleControlRetryPending
     || syncingSales || offlineSales.length || queueLoadError || customerLookupOpen || cashTendered || systemAmount
     || transactionReference || billDiscount || clearBasketOpen || !isOnline);
@@ -776,7 +778,7 @@ export default function PosTerminal() {
   useEffect(() => {
     if (!terminal) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (customerLookupOpen || clearBasketOpen || drawerOpen || returnsOpen || offlineDrawerOpen) return;
+      if (customerLookupOpen || clearBasketOpen || expensesOpen || drawerOpen || returnsOpen || offlineDrawerOpen) return;
       if (event.key === 'Escape') {
         setCheckoutOpen(false);
         setOfflineDrawerOpen(false);
@@ -790,7 +792,7 @@ export default function PosTerminal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [checkoutDisabled, checkoutDisabledForClear, checkoutOpen, clearBasketOpen, customerLookupOpen, drawerOpen, returnsOpen, terminal, offlineDrawerOpen]);
+  }, [checkoutDisabled, checkoutDisabledForClear, checkoutOpen, clearBasketOpen, customerLookupOpen, expensesOpen, drawerOpen, returnsOpen, terminal, offlineDrawerOpen]);
 
   function addToCart(product: Product, variant: Variant) {
     const unitPrice=Number(variant.checkoutPrice===undefined?product.sellingPrice:variant.checkoutPrice);
@@ -1365,6 +1367,7 @@ export default function PosTerminal() {
             canClose={!queueLoadError && queueLocationChecked === terminal.location.id && !cart.length && !busy && !saleRetryPending && !syncingSales && !offlineSales.length}
             refreshKey={drawerRefreshKey}
             onReviewPendingSales={offlineSales.length || queueLoadError ? () => setOfflineDrawerOpen(true) : undefined} />}
+          {canOpenDrawer && <button type="button" className="admin-secondary" disabled={busy || syncingSales || saleRetryPending} onClick={()=>setExpensesOpen(true)}><ReceiptText size={16}/> Store expenses</button>}
         {(offlineSales.length > 0 || queueLoadError) && (
           <button type="button" className="admin-secondary" onClick={() => setOfflineDrawerOpen(true)}>
             <CloudUpload size={16} aria-hidden="true" /> Pending sales{!queueLoadError && ` (${offlineSales.length})`}
@@ -1592,6 +1595,9 @@ export default function PosTerminal() {
         </aside>
         </>}
       </div>
+      {expensesOpen && canOpenDrawer && <StoreExpenses key={terminal.location.id} api={API_BASE} token={token} locationId={terminal.location.id}
+        store={terminal.location.name} currency={terminal.location.currency} timezone={terminal.location.timezone} money={formatMoney}
+        close={()=>setExpensesOpen(false)} changed={()=>setDrawerRefreshKey(k=>k+1)}/>}
       <AdminModal isOpen={offlineDrawerOpen} onClose={() => setOfflineDrawerOpen(false)}
         title="Pending sales" maxWidth="560px" badgeIcon={<CloudUpload size={22} aria-hidden="true" />}>
           <section className="offline-queue">

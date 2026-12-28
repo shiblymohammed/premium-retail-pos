@@ -22,7 +22,7 @@
   .period td::before { content: attr(data-label); display: block; margin-bottom: 3px; font-weight: 600; color: var(--retail-muted); }
 }
 .page header h2 { margin:0; font-size:20px; }
-.overview { display:grid;grid-template-columns:1fr 1fr 1.65fr;gap:14px; }
+.overview { display:grid;grid-template-columns:1fr 1fr 1fr 1.6fr;gap:14px; }
 .overview article { display:grid;align-content:center;gap:10px;min-width:0;border:1px solid var(--retail-edge);border-radius:18px;background:var(--retail-card);padding:18px;overflow-wrap:anywhere;font-size:14px; }
 .overview article:first-child {background:linear-gradient(110deg,var(--retail-accent-soft),var(--retail-card))}
 .overview strong {font-size:clamp(20px,2vw,28px);letter-spacing:-.03em}
@@ -32,11 +32,19 @@
 .track i {background:#208668}
 .period table {table-layout:fixed}
 .period :is(th,td) {white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:15px 12px}
-.period th:first-child {width:28%}
+.period th:first-child {width:25%;white-space:normal;overflow-wrap:anywhere}
 .period summary {cursor:pointer;margin-top:6px;font-size:12px;}
 .period td span {display:inline-block;margin-top:6px;font-size:12px;font-weight:650}
 .match {color:light-dark(#137456,#84dcb8)}
 .over {color:light-dark(#915604,#ffca83)}
-@media(max-width:1120px){.overview{grid-template-columns:repeat(2,minmax(0,1fr))}.overview article:last-child{grid-column:1/-1}}
+@media(max-width:1300px){.overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:960px){.period th:first-child{width:auto}.period :is(th,td){padding:10px}}
 @media(max-width:540px){.overview{grid-template-columns:1fr}.bar{grid-template-columns:90px minmax(10px,1fr) minmax(0,auto)}}
+
+.expenses {margin:8px 0;white-space:normal;overflow-wrap:anywhere}
+.expenses summary {cursor:pointer;color:var(--retail-accent-strong)}
+.expenses div {padding:10px;border-radius:10px;background:var(--retail-raised);margin-top:6px}
+.overview article:nth-child(2) {background:var(--retail-accent-soft)}
+@media(max-width:960px){
+  .tableScroll td:last-child {grid-column:1/-1;background:var(--retail-accent-soft);display:flex;align-items:center;justify-content:space-between}
+}

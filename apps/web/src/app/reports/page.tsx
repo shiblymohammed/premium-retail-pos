@@ -403,7 +403,7 @@ export default function ReportsPage() {
       headers=['Location','SKU','Product','Quantity','Unit','Currency','Average cost','Stock at cost','Checkout price','Margin'];
       return {headers, rows:exportCosts(valuation,query)};
     } else if (report==='cashSettlements') {
-      headers=['Store','Operator','Closed at (UTC)','Currency','Reporting period','System amount','Expected cash','Counted cash','Cash variance','Net deposit','Expected card','Counted card','Card variance','Float returned'];
+      headers=['Store','Operator','Closed at (UTC)','Currency','Reporting period','System amount','Store expenses','Expected cash','Counted cash','Cash variance','Net deposit','Expected card','Counted card','Card variance','Float returned'];
       rows=settlements.map(settlementFields);
     } else if (tableData) {
       headers = tableData.headers;

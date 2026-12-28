@@ -137,6 +137,7 @@ enum RepaymentStatus {
 
 /// Core user account for authentication and authorization
 model User {
+  voidedExpenses StoreExpense[]
   costRevisions CostRevision[]
   assignedDuties DutyDay[]
   cashDrawers CashDrawerSession[]
@@ -635,7 +636,26 @@ model ReplenishmentRequestLine {
 // POS & SALES (Module 7)
 // ============================================================
 
+model StoreExpense {
+  id String @id
+  drawerId String @map("drawer_id")
+  drawer CashDrawerSession @relation(fields:[drawerId], references:[id],onDelete:Restrict)
+  amount Decimal @db.Decimal(12,2)
+  category String
+  description String
+  receipt String?
+  createdAt DateTime @default(now()) @map("created_at")
+  voidedAt DateTime? @map("voided_at")
+  voidReason String? @map("void_reason")
+  voidedBy String? @map("voided_by")
+  reviewer User? @relation(fields:[voidedBy],references:[id],onDelete:Restrict)
+  @@index([drawerId,createdAt])
+  @@map("store_expenses")
+}
+
 model CashDrawerSession {
+  expenses StoreExpense[]
+  expenseTotal Decimal @default(0) @map("expense_total") @db.Decimal(14,2)
   systemAmount Decimal? @map("system_amount") @db.Decimal(14, 2)
   cashBreakdown Json? @map("cash_breakdown")
   openingCashPlaced Boolean? @map("opening_cash_placed")

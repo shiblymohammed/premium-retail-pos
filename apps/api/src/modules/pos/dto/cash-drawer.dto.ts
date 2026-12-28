@@ -33,6 +33,9 @@ export class CloseCashDrawerDto {
 
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(999999999999.99)
   checkoutSystemAmount?: number;
+
+  @IsOptional() @IsNumber({maxDecimalPlaces:2}) @Min(0)
+  expenseTotal?: number;
 }
 
 export class DrawerSettingsDto {

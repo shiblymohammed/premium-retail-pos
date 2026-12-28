@@ -12,6 +12,7 @@ type Drawer = {
   closedAt: string | null;
   openingCash: string;
   systemAmount: string;
+  expenseTotal?:string;
   openingCashPlaced: boolean | null;
   countedCash: string | null;
   countedCard: string | null;
@@ -96,7 +97,7 @@ export function CashDrawer({
     setError('');
     try {
       const saved = await request(drawer ? '/close' : '/open', drawer
-        ? { id: drawer.id, counts, openingCashPlaced: answer === 'yes', countedCard: Number(card), systemAmount: Number(system), checkoutSystemAmount: Number(drawer.systemAmount ?? 0) }
+        ? { id: drawer.id, expenseTotal:Number(drawer.expenseTotal??0), counts, openingCashPlaced: answer === 'yes', countedCard: Number(card), systemAmount: Number(system), checkoutSystemAmount: Number(drawer.systemAmount ?? 0) }
         : { openingCash: Number(opening) }) as Drawer;
       onDrawer(saved.closedAt ? null : saved.id);
       setDrawer(saved.closedAt ? null : saved);
@@ -137,11 +138,13 @@ export function CashDrawer({
           {drawer ? <>
             <dl className="drawer-summary">
               {(review || closeHref) && <div><dt>Total system amount</dt><dd>{formatMoney(system)}</dd></div>}
+              <div style={{background:'var(--retail-accent-soft)',color:'var(--retail-accent-strong)'}}><dt>Store expenses</dt><dd>{formatMoney(drawer.expenseTotal??0)}</dd></div>
               <div><dt>Opening float</dt><dd>{formatMoney(drawer.openingCash)}</dd></div>
               {!closeHref && <div><dt>All cash counted</dt><dd>{formatMoney(cash)}</dd></div>}
               {review && <div><dt>Cash excluding float</dt><dd>{formatMoney(cash - Number(drawer.openingCash))}</dd></div>}
               {review && <div><dt>Card total</dt><dd>{formatMoney(card)}</dd></div>}
             </dl>
+            {Number(drawer.expenseTotal)>0 && <small>Count the cash left after expenses, including the opening float. Leave the system amount unchanged for expenses.</small>}
             {!closeHref && (review ? <fieldset style={{border:'none', padding:0}}>
               <legend>Did you place the opening cash of {formatMoney(drawer.openingCash)} back in the drawer?</legend>
               <p>Both answers allow closing. Your counted total stays the same.</p>
@@ -185,7 +188,7 @@ export function CashDrawer({
         {history.length > 0 && <details className="drawer-history">
           <summary><LockKeyhole size={15} aria-hidden="true" /> Recent settlements</summary>
           {history.map((row) => <div className="drawer-history-row" key={row.id}>
-            <span>{new Date(row.closedAt!).toLocaleString(undefined, { timeZone: timezone })}<small>System {row.systemAmount == null ? '—' : formatMoney(row.systemAmount)} · Cash {formatMoney(row.countedCash ?? 0)} · Card {formatMoney(row.countedCard ?? 0)}</small></span>
+            <span>{new Date(row.closedAt!).toLocaleString(undefined, { timeZone: timezone })}<small>System {row.systemAmount == null ? '—' : formatMoney(row.systemAmount)} · Cash {formatMoney(row.countedCash ?? 0)} · Expenses {formatMoney(row.expenseTotal??0)} · Card {formatMoney(row.countedCard ?? 0)}</small></span>
             {row.openingCashPlaced != null && <span>Float returned · {row.openingCashPlaced ? 'Yes' : 'No'}</span>}
           </div>)}
         </details>}

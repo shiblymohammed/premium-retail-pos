@@ -57,7 +57,7 @@ export class ReportsService {
     const scope = await this.resolveScope({ ...query, to: new Date(end.getTime() + 86400000).toISOString() }, actor);
     const rows = await this.prisma.$queryRaw<Array<{
       id: string; location: string; operator: string; currency: string; timezone: string; cadence: string; period: string;
-      closedAt: Date; systemAmount: string | null; netDeposit: string | null; expectedCash: string; countedCash: string;
+      closedAt: Date; expenseTotal:string; systemAmount: string | null; netDeposit: string | null; expectedCash: string; countedCash: string;
       expectedCard: string; countedCard: string; cashDifference: string; cardDifference: string;
     }>>(Prisma.sql`
       SELECT drawer.id, location.name AS location, operator.email AS operator,
@@ -65,7 +65,11 @@ export class ReportsService {
         date_trunc(CASE company.cash_settlement_frequency WHEN 'weekly' THEN 'week' WHEN 'monthly' THEN 'month' ELSE 'day' END,
           drawer.closed_at AT TIME ZONE 'UTC' AT TIME ZONE company.timezone)::date::text AS period,
         drawer.opening_cash_placed AS "openingCashPlaced", drawer.cash_breakdown AS "cashBreakdown", drawer.closed_at AS "closedAt",
-        drawer.system_amount::text AS "systemAmount",
+        drawer.system_amount::text AS "systemAmount", drawer.expense_total::text AS "expenseTotal",
+        (SELECT json_agg(json_build_object('category',e.category,'amount',e.amount::text,'description',e.description,
+          'receipt',e.receipt,'createdAt',e.created_at AT TIME ZONE 'UTC','voidedAt',e.voided_at AT TIME ZONE 'UTC',
+          'voidReason',e.void_reason,'reviewer',reviewer.email) ORDER BY e.created_at DESC)
+         FROM store_expenses e LEFT JOIN users reviewer ON reviewer.id=e.voided_by WHERE e.drawer_id=drawer.id) AS expenses,
         (drawer.system_amount - drawer.counted_card)::text AS "netDeposit",
         (drawer.expected_cash - drawer.opening_cash)::text AS "expectedCash", (drawer.counted_cash - drawer.opening_cash)::text AS "countedCash",
         drawer.expected_card::text AS "expectedCard", drawer.counted_card::text AS "countedCard",

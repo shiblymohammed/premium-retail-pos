@@ -1,3 +1,4 @@
+import { ExpenseDto, VoidExpenseDto } from './dto/expense.dto';
 import {priceCatalogue} from '../inventory/pricing';
 import { can, PermissionKey } from '../../common/decorators/permission.decorator';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -131,6 +132,60 @@ export class PosService {
     });
   }
 
+  private canVoid(actor: Operator) {
+    return actor.role === Role.STORE_MANAGER || actor.role === Role.SUPER_ADMIN;
+  }
+
+  async listExpenses(actor: Operator, requestedLocationId?: string) {
+    const {id:locationId}=await this.getCheckoutLocation(actor,requestedLocationId,'cash.drawer');
+    const canVoid=this.canVoid(actor);
+    const drawers=await this.prisma.cashDrawerSession.findMany({
+      where:{locationId,closedAt:null,...(!canVoid && {operatorId:actor.userId})},
+      select:{id:true,operatorId:true,operator:{select:{email:true}},expenseTotal:true,
+        expenses:{orderBy:{createdAt:'desc'},include:{reviewer:{select:{email:true}}}}}
+    });
+    return {canVoid,drawers:drawers.map(d=>({id:d.id,own:d.operatorId===actor.userId,operator:d.operator.email,
+      total:d.expenseTotal,expenses:d.expenses}))};
+  }
+
+  async recordExpense(actor:Operator,dto:ExpenseDto,requestedLocationId?:string){
+    const {id:locationId}=await this.getCheckoutLocation(actor,requestedLocationId,'cash.drawer');
+    return this.prisma.$transaction(async tx=>{
+      // Serialize with drawer close, other withdrawals and manager voids.
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${actor.userId} FOR UPDATE`;
+      const drawer=await tx.cashDrawerSession.findFirst({where:{id:dto.drawerId,locationId,operatorId:actor.userId,closedAt:null}});
+      if(!drawer)throw new ConflictException('Open your own cash drawer before recording an expense.');
+      const description=dto.description.trim(), receipt=dto.receipt?.trim()||null;
+      const prior=await tx.storeExpense.findUnique({where:{id:dto.id}});
+      if(prior){
+        if(prior.drawerId===drawer.id && prior.amount.equals(dto.amount) && prior.description===description &&
+           prior.category===dto.category && prior.receipt===receipt && !prior.voidedAt)return prior;
+        throw new ConflictException('This entry changed. Check expense history before retrying.');
+      }
+      const totals=await this.drawerTotals(tx,drawer);
+      if(totals.expectedCash.sub(drawer.openingCash).lt(dto.amount))
+        throw new BadRequestException('Insufficient cash sales after refunds and expenses. Opening cash cannot be used.');
+      const expense=await tx.storeExpense.create({data:{id:dto.id,drawerId:drawer.id,category:dto.category,amount:dto.amount,description,receipt}});
+      await tx.cashDrawerSession.update({where:{id:drawer.id},data:{expenseTotal:{increment:dto.amount}}});
+      return expense;
+    });
+  }
+
+  async voidExpense(actor:Operator,dto:VoidExpenseDto,requestedLocationId?:string){
+    if(!this.canVoid(actor))throw new ForbiddenException('Manager access required');
+    const {id:locationId}=await this.getCheckoutLocation(actor,requestedLocationId,'cash.drawer');
+    return this.prisma.$transaction(async tx=>{
+      const entry=await tx.storeExpense.findFirst({where:{id:dto.id,drawer:{locationId}},include:{drawer:{select:{operatorId:true}}}});
+      if(!entry)throw new NotFoundException('Expense not found');
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${entry.drawer.operatorId} FOR UPDATE`;
+      const changed=await tx.storeExpense.updateMany({where:{id:entry.id,voidedAt:null,drawer:{closedAt:null,locationId}},
+        data:{voidedAt:new Date(),voidedBy:actor.userId,voidReason:dto.reason.trim()}});
+      if(!changed.count)throw new ConflictException('The drawer is closed or the expense was already voided.');
+      await tx.cashDrawerSession.update({where:{id:entry.drawerId},data:{expenseTotal:{decrement:entry.amount}}});
+      return {id:entry.id};
+    });
+  }
+
   async cashDrawers(actor: Operator, requestedLocationId?: string) {
     const { id: locationId, drawerDenominations } = await this.getCheckoutLocation(actor, requestedLocationId, 'cash.drawer');
     const where = { operatorId: actor.userId, locationId };
@@ -147,8 +202,8 @@ export class PosService {
       history: history.map(this.publicDrawer), drawerDenominations };
   }
 
-  private publicDrawer({ id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, systemAmount }: CashDrawerSession) {
-    return { id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, systemAmount };
+  private publicDrawer({ id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, expenseTotal, systemAmount }: CashDrawerSession) {
+    return { id, openedAt, closedAt, openingCash, countedCash, countedCard, openingCashPlaced, expenseTotal, systemAmount };
   }
 
   async openCashDrawer(actor: Operator, dto: OpenCashDrawerDto, requestedLocationId?: string) {
@@ -188,6 +243,9 @@ export class PosService {
       if (dto.checkoutSystemAmount != null && !totals.systemAmount.equals(dto.checkoutSystemAmount)) {
         throw new ConflictException('Checkout entries changed. Reopen the drawer and review the updated total.');
       }
+      if (!drawer.expenseTotal.equals(dto.expenseTotal ?? 0)) {
+        throw new ConflictException('Store expenses changed. Reopen the drawer and review the total.');
+      }
       const closed = await tx.cashDrawerSession.update({
         where: { id: drawer.id },
         data: { expectedCash: totals.expectedCash, expectedCard: totals.expectedCard,
@@ -222,7 +280,7 @@ export class PosService {
     const net = (method: 'CARD' | 'CASH') => new Prisma.Decimal(payments.find((row) => row.method === method)?._sum.amount ?? 0)
       .sub(refunds.find((row) => row.method === method)?._sum.amount ?? 0);
     const systemAmount = payments.reduce((sum, row) => sum.add(row._sum.systemAmount ?? 0), new Prisma.Decimal(0));
-    return { expectedCash: drawer.openingCash.add(net('CASH')), expectedCard: net('CARD'), systemAmount };
+    return { expectedCash: drawer.openingCash.add(net('CASH')).sub(drawer.expenseTotal), expectedCard: net('CARD'), systemAmount };
   }
 
   private async getCheckoutLocation(actor: Operator, requestedLocationId?: string, permission?: PermissionKey) {

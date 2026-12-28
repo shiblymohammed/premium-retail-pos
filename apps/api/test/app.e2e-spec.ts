@@ -355,15 +355,32 @@ describe('API runtime (e2e)', () => {
         }
         const current = await server.get('/api/v1/pos/cash-drawer').set('Authorization',cashier.auth).expect(200);
         expect(current.body.data.drawer.systemAmount).toBe('31');
-        const close = { id, checkoutSystemAmount:31, systemAmount:32, openingCashPlaced:false, countedCard:1, counts:[
-          {denomination:500,count:1},{denomination:1000,count:6},{denomination:2000,count:23},
+        const route='/api/v1/pos/cash-drawer/expenses';
+        const input={id:randomUUID(),drawerId:id,category:'Stationery',amount:5,description:'Pens',receipt:'R-1'};
+        const spend=(data:typeof input)=>server.post(route).set('Authorization',cashier.auth).send(data);
+        await spend({...input,amount:26}).expect(400);
+        await spend(input).expect(201);
+        await spend(input).expect(201);
+        const attempts=await Promise.all([1,2].map(()=>spend({...input,id:randomUUID(),amount:15})));
+        expect(attempts.map(r=>r.status).sort()).toEqual([201,400]);
+        const remove=(auth:string,expenseId:string)=>server.post(route+'/void').query({locationId}).set('Authorization',auth).send({id:expenseId,reason:'Duplicate receipt'});
+        const extra=attempts.find(r=>r.status===201)!.body.data.id;
+        await remove(cashier.auth,extra).expect(403);
+        await remove(manager.auth,extra).expect(201);
+        await remove(admin.auth,extra).expect(409);
+        const list=await server.get(route).query({locationId}).set('Authorization',manager.auth).expect(200);
+        expect(list.body.data.drawers.find((d:any)=>d.id===id).total).toBe('5');
+        const close = { id, expenseTotal:5, checkoutSystemAmount:31, systemAmount:32, openingCashPlaced:false, countedCard:1, counts:[
+          {denomination:500,count:0},{denomination:1000,count:6},{denomination:2000,count:23},
         ] };
         await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send({...close,checkoutSystemAmount:30}).expect(409);
+        await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send({...close,expenseTotal:0}).expect(409);
         const result = await server.post('/api/v1/pos/cash-drawer/close').set('Authorization',cashier.auth).send(close).expect(201);
-        expect(result.body.data).toMatchObject({openingCashPlaced:false,countedCash:'525'});
+        await remove(admin.auth,input.id).expect(409);
+        expect(result.body.data).toMatchObject({openingCashPlaced:false,countedCash:'520',expenseTotal:'5'});
         expect(result.body.data).not.toHaveProperty('expectedCard');
         const settlements = await server.get('/api/v1/reports/cash-settlements').query({from:today,to:today,locationId}).set('Authorization',admin.auth).expect(200);
-        expect(settlements.body.data.find((row:any)=>row.id===id)).toMatchObject({systemAmount:'32.00',netDeposit:'31.00',expectedCash:'25.00',countedCash:'25.00',cashDifference:'0.00'});
+        expect(settlements.body.data.find((row:any)=>row.id===id)).toMatchObject({systemAmount:'32.00',netDeposit:'31.00',expenseTotal:'5.00',expenses:expect.arrayContaining([expect.objectContaining({voidReason:'Duplicate receipt'})]),expectedCash:'20.00',countedCash:'20.00',cashDifference:'0.00'});
         for (const user of [admin,manager]) {
           const alerts = await server.get('/api/v1/reports/notifications').set('Authorization',user.auth).expect(200);
           expect(alerts.body.data.items.some((row:any) => row.dedupeKey === 'drawer:'+locationId+':'+id))
