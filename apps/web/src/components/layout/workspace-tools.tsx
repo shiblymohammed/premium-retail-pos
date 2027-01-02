@@ -165,7 +165,7 @@ export function WorkspaceTools({
       closePanels();
       toolsRef.current?.querySelector<HTMLButtonElement>(`[data-tool="${panel}"]`)?.focus();
     }}>
-      {route!=="/trade" && <div className="drive-location-wrap utility-wrap">
+      {route!=="/trade" && route!=="/duty-roster" && <div className="drive-location-wrap utility-wrap">
         <button type="button" className="utility-location" data-tool="location" aria-label={`Store: ${location || 'Location unavailable'}`} aria-expanded={!locationLocked ? panel === 'location' : undefined} aria-disabled={locationLocked} data-tip={locationLocked ? 'Current location scope' : 'Choose a store or location'} onClick={() => { if (!locationLocked) toggle('location'); }}>
           {locationLocked ? <Shield size={16} aria-hidden="true" /> : <MapPinned size={16} aria-hidden="true" />}
           <span>{location || 'Location unavailable'}</span>

@@ -44,7 +44,7 @@ export class AuditLoggingInterceptor implements NestInterceptor {
                 actorId: user.userId,
                 action: `${method} ${path}`,
                 targetEntity: context.getClass().name,
-                targetId: request.params?.id || responseBody?.data?.id || responseBody?.id || 'unknown',
+                targetId: String(request.params?.id ?? responseBody?.data?.id ?? responseBody?.id ?? 'unknown'),
                 afterValue: JSON.stringify(safeBody),
                 ipAddress: request.ip || request.connection?.remoteAddress,
               },

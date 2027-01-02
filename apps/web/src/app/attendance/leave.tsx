@@ -1,3 +1,4 @@
+import {useLiveRefresh} from '@/lib/live-updates';
 import {MoreRows} from '../staff-records/more-rows';
 import {useEffect,useState} from 'react';
 import {payDate} from '../staff-records/pay-summary';
@@ -13,6 +14,7 @@ export function LeavePanel({team=false,locationId,onChange}:{team?:boolean;locat
   const [version,refresh]=useState(0);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  useLiveRefresh(['team'],()=>refresh(n=>n+1),busy);
   const [notice,setNotice]=useState('');
   useEffect(()=>{
     const c=new AbortController();

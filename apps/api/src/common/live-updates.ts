@@ -9,6 +9,7 @@ export function changeTopic(path: string) {
   switch (route[0]) {
     case 'transfers': return 'transfers';
     case 'audits': return 'audits';
+    case 'staff-records': return route[1]==='leave' ? 'team' : undefined;
     case 'attendance': return 'team';
     case 'pos': return route[1] === 'roster' ? 'team' : 'drawer';
     case 'reports': return route[1] === 'notifications' ? 'inbox' : undefined;

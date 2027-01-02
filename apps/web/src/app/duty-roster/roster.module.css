@@ -24,3 +24,32 @@
 .personal div {padding:20px 6px;font-size:13px}
 @media(max-width:1100px){.row {grid-template-columns:1fr}.personal {grid-template-columns:1fr}.personal div {flex-direction:row;justify-content:space-between;padding:14px}}
 @media(max-width:600px){.days {gap:3px}.days button {font-size:12px;border-radius:8px}.days b {flex-direction:column;min-height:30px}.days b svg {order:2}.page button {font-size:12px}}
+
+.filters,.batch,.history>div {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.filters {margin-bottom:20px}
+.filters input,.filters select {min-width:0;max-width:100%;min-height:42px;padding:8px 12px;font:inherit;color:inherit;background:var(--retail-card);border:1px solid var(--retail-edge);border-radius:12px}
+.filters input {flex:1 1 150px}
+.filters button,.page .batch button {background:var(--retail-raised);font-size:14px}
+.page button:disabled {cursor:default}
+.batch {background:var(--retail-card);padding:12px;border:1px solid var(--retail-accent);border-radius:14px;position:sticky;top:0;z-index:2}
+.batch>div {margin-right:auto}
+.batch small,.row strong small,.history small {display:block;color:var(--retail-muted);font-weight:500;margin-top:5px}
+.page .batch button.primary {background:var(--retail-accent);color:white}
+.primary:disabled {opacity:.55}
+.days button[data-pending=true] {box-shadow:inset 0 0 0 2px var(--retail-accent);color:var(--retail-accent-strong);background:var(--retail-accent-soft)}
+.warning,.leave {color:light-dark(#85430b,#ffcf95);background:light-dark(#fff1de,#422d18);padding:8px 12px;border-radius:9px;font-size:13px}
+.warning {margin-bottom:12px}
+.leave {font-weight:650;padding:4px;font-size:12px;overflow-wrap:anywhere}
+.days button {min-width:0;padding:9px 3px;overflow-wrap:anywhere;font-size:14px}
+.days small {font-size:12px}
+.history {margin-top:16px;border-top:1px solid var(--retail-edge);padding:14px 0;overflow-wrap:anywhere}
+.history summary {cursor:pointer;font-weight:650}
+.history>div {padding:12px 0;border-bottom:1px solid var(--retail-edge);font-size:13px;justify-content:space-between}
+.page [role=alert] {color:var(--retail-accent-strong)}
+@media(max-width:650px){
+  .filters>* {flex:1 1 120px;font-size:13px}
+  .days {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+  .days b {min-height:18px}
+  .personal div {flex-wrap:wrap}
+  .batch {font-size:13px}
+}

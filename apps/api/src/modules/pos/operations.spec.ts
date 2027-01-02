@@ -12,13 +12,18 @@ describe('Duty roster and drawer', () => {
     [Role.SUB_WAREHOUSE_MANAGER, 'SUB_WAREHOUSE'],
     [Role.CENTRAL_MANAGER, 'MAIN_WAREHOUSE'],
   ])('restricts %s to their assigned workplace', async (role,type) => {
-    const tx = { employee:{findFirst:jest.fn().mockResolvedValue({id:'staff'})}, dutyDay:{upsert:jest.fn()} };
+    const tx = { $queryRaw:jest.fn().mockResolvedValue([{id:'staff'}]),
+      employee:{findMany:jest.fn().mockResolvedValue([{id:'staff',userId:'user',locationId:'outlet'}])},
+      payrollRecord:{findMany:jest.fn().mockResolvedValue([])}, auditEvent:{createMany:jest.fn()},
+      inAppNotification:{createMany:jest.fn()},dutyDay:{findMany:jest.fn().mockResolvedValue([]),createMany:jest.fn()} };
     const controller = new OperationsController({ $transaction: (fn:any) => fn(tx) } as any);
     await expect(controller.assign({...actor,role}, {...change,locationId:'other'})).rejects.toThrow();
     await expect(controller.assign(actor,change)).rejects.toThrow();
     await controller.assign({...actor,role},change);
-    expect(tx.employee.findFirst).toHaveBeenCalledWith({where:expect.objectContaining({locationId:'outlet',location:{type,isActive:true}})});
-    expect(tx.dutyDay.upsert).toHaveBeenCalledTimes(1);
+    expect(tx.employee.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+      location:{type,isActive:true},user:{isActive:true,role:{in:[Role.CASHIER,Role.STAFF,Role.INVENTORY]}}
+    })}));
+    expect(tx.dutyDay.createMany).toHaveBeenCalledTimes(1);
   });
 
   it.each([[500,0,true,0,25,0],[500,0,true,2,30,0],[500,5,false,1,25,0],[500,0,true,0,35,10]])('reconciles opening %d and card %d with manager alerts %s',async(opening,card,enabled,groups,sales,expenseTotal) => {

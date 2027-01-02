@@ -488,7 +488,10 @@ export class ReportsService {
           ? { OR: locations.map(id => ({ dedupeKey: { startsWith: `drawer:${id}:` } })) } : {}) },
         orderBy: { createdAt: 'desc' }, take: 50,
       }) : [];
-    const combined = [...notifications, ...auditDue, ...discrepancies].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    const duties = await this.prisma.inAppNotification.findMany({
+      where: {userId: actor.userId, type:'DUTY_CHANGED'}, orderBy:{createdAt:'desc'}, take:50,
+    });
+    const combined = [...notifications, ...auditDue, ...discrepancies, ...duties].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     return { generatedAt: new Date().toISOString(), unread: combined.filter((item) => !item.readAt).length, total: combined.length, items: combined };
   }
 

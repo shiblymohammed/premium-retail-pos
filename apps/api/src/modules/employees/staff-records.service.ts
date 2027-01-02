@@ -193,7 +193,10 @@ export class StaffRecordsService {
   async leave(actor:RequestUser,team:boolean,request?:LeaveInput,decision?:{id:string;status:string}){
     if(team&&actor.role!==Role.SUPER_ADMIN&&!['STORE_MANAGER','SUB_WAREHOUSE_MANAGER','CENTRAL_MANAGER','WAREHOUSE_MANAGER'].includes(actor.role))
       throw new ForbiddenException('Manager access required');
-    const scope=team?this.locationScope(actor):{userId:actor.userId};
+    const scope:Prisma.EmployeeWhereInput=team ? actor.role===Role.SUPER_ADMIN ? {} : {
+      ...this.locationScope(actor),user:{role:{in:OUTLET_STAFF_ROLES}},
+      location:{type:actor.role===Role.STORE_MANAGER?'RETAIL_STORE':actor.role===Role.CENTRAL_MANAGER?'MAIN_WAREHOUSE':'SUB_WAREHOUSE'},
+    } : {userId:actor.userId};
     if(!request&&!decision) return this.prisma.staffLeave.findMany({where:{employee:scope,...(team&&actor.role!==Role.SUPER_ADMIN?{locationId:{in:actor.locationIds}}:{})},
       include:{employee:{select:{firstName:true,lastName:true,employeeCode:true,location:{select:{name:true}}}}},orderBy:[{day:'desc'}]});
     return this.prisma.$transaction(async tx=>{
